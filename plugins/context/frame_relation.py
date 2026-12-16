@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import logging
 import os
 import re
 from typing import Any
@@ -9,10 +9,12 @@ from typing import Any
 import chromadb
 from openai import OpenAI
 import lib_llm_ext
-from config import config_get_by_key
-from src.logger import get_logger
 
-logger = get_logger(__name__)
+if __package__:
+    from . import frame_algebra, frame_helpers
+else:  # PeTTa loads plugins directly from their directory.
+    import frame_algebra
+    import frame_helpers
 
 CHROMA_DB_PATH = os.environ.get("CHROMA_DB_PATH", "./chroma_db")
 FRAME_SKETCH_COLLECTION_BASE = os.environ.get("FRAME_SKETCH_COLLECTION", "cfv2_frame_sketches")
@@ -21,7 +23,6 @@ FRAME_EMBED_MODEL = os.environ.get("FRAME_EMBED_MODEL", "text-embedding-3-large"
 _chroma_client = None
 _collections: dict[str, Any] = {}
 _openai_client = None
-_local_embedding_ready = False
 
 
 def _provider_name(provider: Any) -> str:
@@ -60,75 +61,6 @@ def _get_openai_client():
 # S-expression helpers
 # -----------------------------------------------------------------------------
 
-def _balanced_end(s: str, start: int) -> int:
-    depth = 0
-    in_string = False
-    escaped = False
-    for i in range(start, len(s)):
-        ch = s[i]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-    return len(s)
-
-
-def _find_exprs_with_head(s: str, head: str) -> list[str]:
-    out: list[str] = []
-    needle = f"({head}"
-    i = 0
-    while True:
-        i = s.find(needle, i)
-        if i < 0:
-            break
-        after = i + len(needle)
-        if after < len(s) and not s[after].isspace() and s[after] != ")":
-            i = after
-            continue
-        end = _balanced_end(s, i)
-        out.append(s[i:end])
-        i = end
-    return out
-
-
-def _field(expr: str, name: str, default: str = "") -> str:
-    needle = f"({name}"
-    i = 0
-    while True:
-        i = expr.find(needle, i)
-        if i < 0:
-            return default
-        after = i + len(needle)
-        if after < len(expr) and not expr[after].isspace() and expr[after] != ")":
-            i = after
-            continue
-        end = _balanced_end(expr, i)
-        inner = expr[i + 1:end - 1].strip()
-        if inner == name:
-            return default
-        return inner[len(name):].strip()
-
-
-def _first_field(expr: str, names: list[str], default: str = "") -> str:
-    for name in names:
-        value = _field(expr, name, "")
-        if value not in ("", "()"):
-            return value
-    return default
-
-
 def _strip_outer_quotes(x: Any) -> str:
     s = "" if x is None else str(x).strip()
     if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
@@ -139,13 +71,13 @@ def _strip_outer_quotes(x: Any) -> str:
 def _compact(x: Any, limit: int = 900) -> str:
     s = _strip_outer_quotes(x)
     s = re.sub(r"\s+", " ", s).strip()
-    return s if len(s) <= limit else s[:limit - 16] + "...<truncated>"
+    # A cut through a list or quoted field must still be one readable value.
+    return s if len(s) <= limit else _quote(s[:limit - 16] + "...<truncated>")
 
 
 def _sym(x: Any, default: str = "UNKNOWN") -> str:
     s = _strip_outer_quotes(x)
-    s = re.sub(r"[^A-Za-z0-9_\-:.]", "", s)
-    return s or default
+    return s if re.fullmatch(r"[A-Za-z0-9_:.\-]+", s) else default
 
 
 def _quote(x: Any) -> str:
@@ -170,28 +102,75 @@ def _hash_text(text: str) -> str:
 # Frame parsing/document creation
 # -----------------------------------------------------------------------------
 
-def _parse_frame_sketches(compact_frames_repr: str) -> list[dict[str, Any]]:
-    """
-    Accepts compact Frame atoms, not FrameSketch atoms.
+def _forms(text: str, depth: int):
+    """Read only direct children. The loop also wraps incoming text in _quote_."""
+    masked = re.sub(r"(?<=\()_quote_.*?(?<!\\)_quote_", lambda m: " " * len(m[0]), text, flags=re.S)
+    for i, end, level in frame_helpers._form_spans(masked):
+        if level == depth:
+            yield text[i:end]
 
-    Expected:
-    ((Frame (frameID FrameA) (parentID ParentA) (status Active)
-            (priority 1.0) (deliverable "goal") (results "summary")) ...)
-    """
-    frames: list[dict[str, Any]] = []
-    for expr in _find_exprs_with_head(str(compact_frames_repr), "Frame"):
-        frame_id = _first_field(expr, ["frameID", "FrameID"], "")
-        if frame_id in ("", "()"):
+
+def _entries(results: str | list):
+    """Only an actual result entry can assert a fact, never text inside a note."""
+    if isinstance(results, list):
+        for entry in results:
+            if (isinstance(entry, list) and len(entry) == 3 and entry[0] == "Entry"
+                    and isinstance(entry[1], str) and isinstance(entry[2], (str, int, float))):
+                yield entry[1], str(entry[2])
+        return
+    for form in _forms(results, 1):
+        match = re.fullmatch(r'\(Entry\s+("\w+"|\w+)\s+("[^"]+"|[\w./:-]+)\)', form)
+        if match:
+            yield tuple(_strip_outer_quotes(value) for value in match.groups())
+
+
+def _sketch_fields(raw: str | list):
+    """PeTTa passes nested lists. Only stored documents and legacy callers use text."""
+    if isinstance(raw, list):
+        for frame in [raw] if raw[:1] == ["Frame"] else raw:
+            if isinstance(frame, list) and frame[:1] == ["Frame"]:
+                yield {key: value for key, value in frame[1:] if value != []}
+        return
+
+    text = str(raw).strip()
+    for expr in _forms(text, 0 if re.match(r"\(Frame\s", text) else 1):
+        if not re.match(r"\(Frame\s", expr):
             continue
+        fields = {}
+        for form in _forms(expr, 1):
+            parts = form[1:-1].split(None, 1)
+            if len(parts) == 2 and parts[1].strip() != "()":
+                fields[parts[0]] = parts[1].strip()
+        yield fields
+
+
+def _parse_frame_sketches(compact_frames_repr: str | list) -> list[dict[str, Any]]:
+    frames = []
+    for fields in _sketch_fields(compact_frames_repr):
+        frame_id = _sym(fields.get("frameID") or fields.get("FrameID"))
+        if frame_id == "UNKNOWN":
+            continue
+        results = fields.get("results", "")
+        entries = list(_entries(results))
+        if isinstance(results, list):
+            results = "(" + " ".join(f"(Entry {_quote(k)} {_quote(v)})" for k, v in entries) + ")"
+        directive = fields.get("deliverable") or fields.get("deliverables")
+        if isinstance(directive, list):
+            # Only the first deliverable is the directive. Quote it for Chroma.
+            directive = f"({_quote(directive[0])})"
         frames.append({
-            "frameID": _sym(frame_id),
-            "parentID": _sym(_first_field(expr, ["parentID", "parent-frameID"], "")),
-            "status": _sym(_first_field(expr, ["status"], "")),
-            "priority": _float(_first_field(expr, ["priority"], "0.0")),
-            "deliverable": _compact(_first_field(expr, ["deliverable", "deliverables"], ""), 900),
-            "results": _compact(_first_field(expr, ["results"], ""), 900),
-            "source": _sym(_first_field(expr, ["source"], "")),
-            "mode": _sym(_first_field(expr, ["mode", "frame-mode"], "")),
+            "frameID": frame_id,
+            "parentID": _sym(fields.get("parentID") or fields.get("parent-frameID")),
+            "status": _sym(fields.get("status")),
+            "priority": _float(fields.get("priority")),
+            "deliverable": _compact(directive),
+            "results": _compact(results),
+            "entries": entries,
+            "source": _sym(fields.get("source")),
+            "mode": _sym(fields.get("mode") or fields.get("frame-mode")),
+            "summary": _compact(fields.get("completed-summary")),
+            "constraints": _compact(fields.get("constraints")),
+            "created": _strip_outer_quotes(fields.get("created-at")),
         })
     return frames
 
@@ -226,19 +205,6 @@ def _frame_metadata(frame: dict[str, Any], provider: str, content_hash: str) -> 
 # Embedding providers
 # -----------------------------------------------------------------------------
 
-def _coerce_vector(value: Any) -> list[float]:
-    if value is None:
-        return []
-    if isinstance(value, (list, tuple)):
-        return [float(x) for x in value]
-    if hasattr(value, "tolist"):
-        return [float(x) for x in value.tolist()]
-    text = str(value).strip().replace("[", " ").replace("]", " ")
-    text = text.replace("(", " ").replace(")", " ").replace(",", " ")
-    nums = re.findall(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?", text)
-    return [float(n) for n in nums]
-
-
 def _embed_texts_openai(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
@@ -247,24 +213,19 @@ def _embed_texts_openai(texts: list[str]) -> list[list[float]]:
     return [list(item.embedding) for item in response.data]
 
 
+class _LocalEmbeddingUnavailable(RuntimeError):
+    """Retrieval can fall back to direct session evidence."""
+
+
 def _embed_texts_local(texts: list[str]) -> list[list[float]]:
-    """
-    Uses your existing local embedding module:
-      lib_llm_ext.initLocalEmbedding()
-      lib_llm_ext.useLocalEmbedding(text)
-    """
-    global _local_embedding_ready
     if not texts:
         return []
-
-    if not _local_embedding_ready:
-        try:
-            lib_llm_ext.initLocalEmbedding()
-        except Exception:
-            pass
-        _local_embedding_ready = True
-
-    return [_coerce_vector(lib_llm_ext.useLocalEmbedding(str(t))) for t in texts]
+    try:
+        # The provider caches the model and holds the tokenizer lock for the batch.
+        lib_llm_ext.initLocalEmbedding()
+        return lib_llm_ext.useLocalEmbedding(texts)
+    except Exception as exc:
+        raise _LocalEmbeddingUnavailable from exc
 
 
 def _embed_texts(texts: list[str], provider: str) -> list[list[float]]:
@@ -364,202 +325,57 @@ def _search_top_k(query_frame: dict[str, Any], query_embedding: list[float], pro
     result = collection.query(
         query_embeddings=[query_embedding],
         n_results=max(1, int(top_k) + 1),
-        include=["documents", "metadatas", "distances"],
+        include=["documents", "metadatas"],
     )
 
     ids = result.get("ids", [[]])[0]
     docs = result.get("documents", [[]])[0]
     metas = result.get("metadatas", [[]])[0]
-    distances = result.get("distances", [[]])[0]
-
-    hits: list[dict[str, Any]] = []
-    for hit_id, doc, meta, distance in zip(ids, docs, metas, distances):
-        if hit_id == query_frame["frameID"]:
-            continue
-        hits.append({
-            "frameID": str(hit_id),
-            "document": doc,
-            "metadata": meta or {},
-            "distance": float(distance),
-        })
-        if len(hits) >= int(top_k):
-            break
-    return hits
+    hits = [{"frameID": str(fid), "document": doc, "metadata": meta or {}}
+            for fid, doc, meta in zip(ids, docs, metas) if fid != query_frame["frameID"]]
+    return hits[:int(top_k)]
 
 
 # -----------------------------------------------------------------------------
-# Classifier
+# Symbolic composition
 # -----------------------------------------------------------------------------
 
-def _parse_relation_classes(relation_classes_repr: str) -> list[str]:
+def _parse_relation_classes(relation_classes_repr: str) -> set[str]:
     classes = re.findall(r"[A-Za-z][A-Za-z0-9_\-]*", str(relation_classes_repr))
     ignored = {"RelationClasses", "ClassList", "List", "Set", "Class", "Classes"}
-    classes = [c for c in classes if c not in ignored]
-    return list(dict.fromkeys(classes)) if classes else ["RelatedButSeparate", "Unrelated"]
+    return set(classes) - ignored
 
 
-def _call_selected_llm(content: str, max_tokens: int, reasoning_mode: str) -> str:
-    import providers
+def _existing_edges(text: str):
+    """Read only the endpoints and class of direct relation atoms."""
+    keys = ("FrameID-1", "Class", "FrameID-2")
+    for form in _forms(text, 1):
+        if form.startswith("(Relation "):
+            fields = frame_helpers._fields(form, *keys)
+            edge = tuple(_sym(fields.get(key)) for key in keys)
+            if "UNKNOWN" not in edge:
+                yield edge
 
-    # Reuse the configured connection; the shared chat path returns only tool calls.
-    delegate = getattr(providers._llmprovider, "delegate", None)
-    if not callable(getattr(delegate, "convert_request", None)) or not callable(
-        getattr(delegate, "_ensure_client", None)
-    ):
-        raise RuntimeError("Frame relation classification failed: selected provider has no text client")
-    request = providers.llmRequest(
-        providers.llmRequestMessage("system", "Classify frame relations and return only JSON matching the output schema."),
-        [providers.llmRequestMessage("user", content)],
-        max_tokens, reasoning_mode, [],
-    )
-    try:
-        delegate._ensure_client()
-        if delegate._client is None:
-            raise ValueError("selected provider is not configured")
-        payload = dict(delegate.convert_request(request))
-        payload.pop("tools", None)
-        payload.pop("tool_choice", None)
-        responses_api = "input" in payload
-        create = (delegate._client.responses.create if responses_api
-                  else delegate._client.chat.completions.create)
-        lib_llm_ext._log_raw("FRAME_RELATION_REQUEST", delegate.name, payload["model"], payload)
-        response = lib_llm_ext._retrying(lambda: create(**payload), delegate.name)
-        lib_llm_ext._log_raw("FRAME_RELATION_RESPONSE", delegate.name, payload["model"], response)
-        if responses_api:
-            lib_llm_ext._log_responses_completion(delegate.name, payload["model"], response)
-            text = "".join(
-                part.text for item in response.output or [] if item.type == "message"
-                for part in item.content if part.type == "output_text"
-            )
+
+def _candidates(hits: list[dict[str, Any]], snapshots: str | list) -> dict[str, dict[str, Any]]:
+    """Prefer the latest live snapshot. Use remaining session frames to check ambiguity."""
+    current = {f["frameID"]: f for f in _parse_frame_sketches(snapshots)}
+    candidates = {}
+    for hit in hits:
+        fid = hit["frameID"]
+        if fid in current:
+            candidates[fid] = current[fid]
         else:
-            text = response.choices[0].message.content if response.choices else None
-            if response.choices:
-                lib_llm_ext._log_chat_completion(delegate.name, payload["model"], response)
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError("classifier returned no text")
-        return text
-    except Exception as error:
-        raise RuntimeError(f"Frame relation classification failed: {error}") from error
-
-
-def _call_classifier_llm(payload: dict[str, Any]) -> dict[str, Any]:
-    system_prompt = """
-You classify the relationship between one query frame and each candidate frame.
-The purpose is to compose these frames in order to create a more sound and coherent
-context-frame.
-
-Return only valid JSON with this schema:
-{
-  "relations": [
-    {
-      "frameID1": "query frame id",
-      "frameID2": "candidate frame id",
-      "class": "one allowed relation class",
-      "reason": "short reason",
-      "confidence": 0.0
-    }
-  ]
-}
-
-Rules:
-- Use only the allowed relation classes.
-- frameID1 must be the query frame ID.
-- frameID2 must be one of the candidate frame IDs.
-- Confidence must be between 0 and 1.
-- Be conservative.
-- If related but unsafe to merge/compose, use RelatedButSeparate if available.
-- If unrelated, do not include them in your answer.
-- Do not invent frame IDs.
-- Do not output markdown.
-""".strip()
-
-    user_text = json.dumps(payload, ensure_ascii=False)
-    content = (
-        f"{system_prompt}"
-        "\n\n"
-        f"{user_text}"
-    )
-    max_tokens = max(
-        1,
-        int(config_get_by_key("maxOutputToken", 6000)),
-    )
-    reasoning_mode = str(
-        config_get_by_key("reasoningMode", "medium")
-    )
-    raw = _call_selected_llm(content, max_tokens, reasoning_mode).strip()
-
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", raw, flags=re.S)
-        if not match:
-            raise ValueError("Classifier did not return JSON")
-        data = json.loads(match.group(0))
-    if not isinstance(data, dict) or not isinstance(data.get("relations"), list) or any(
-        not isinstance(item, dict) for item in data["relations"]
-    ):
-        raise ValueError("Classifier result must contain a relations list of objects")
-    return data
-
-
-def _classify_relations(query_frame: dict[str, Any], hits: list[dict[str, Any]], relation_classes: list[str]) -> list[dict[str, Any]]:
-    if not hits:
-        return []
-
-    payload = {
-        "allowed_relation_classes": relation_classes,
-        "query_frame": {
-            "frameID": query_frame["frameID"],
-            "parentID": query_frame["parentID"],
-            "status": query_frame["status"],
-            "priority": query_frame["priority"],
-            "deliverable": query_frame["deliverable"],
-            "results": query_frame["results"],
-        },
-        "candidate_frames": [
-            {
-                "frameID": hit["frameID"],
-                "distance": hit["distance"],
-                "document": hit["document"],
-                "metadata": hit["metadata"],
-            }
-            for hit in hits
-        ],
-    }
-
-    data = _call_classifier_llm(payload)
-    allowed = set(relation_classes)
-    candidate_ids = {hit["frameID"] for hit in hits}
-
-    if "Unrelated" in allowed:
-        default_class = "Unrelated"
-    elif "RelatedButSeparate" in allowed:
-        default_class = "RelatedButSeparate"
-    else:
-        default_class = relation_classes[0]
-
-    clean: list[dict[str, Any]] = []
-    for item in data.get("relations", []):
-        if item.get("frameID1") != query_frame["frameID"]:
-            raise ValueError("Classifier frameID1 must match the query frame ID")
-        frame_id_2 = _sym(item.get("frameID2", ""))
-
-        if frame_id_2 not in candidate_ids:
-            continue
-
-        rel_class = _sym(item.get("class", default_class))
-        if rel_class not in allowed:
-            rel_class = default_class
-
-        confidence = max(0.0, min(1.0, _float(item.get("confidence", 0.0), 0.0)))
-        clean.append({
-            "frameID1": query_frame["frameID"],
-            "frameID2": frame_id_2,
-            "class": rel_class,
-            "reason": _compact(item.get("reason", ""), 300),
-            "confidence": confidence,
-        })
-    return clean
+            stored = _parse_frame_sketches(hit.get("document") or "")
+            if len(stored) == 1 and stored[0]["frameID"] == fid:
+                frame = stored[0]
+                # Chroma keeps these fields outside the embedded document.
+                for key in ("source", "mode"):
+                    if frame[key] == "UNKNOWN":
+                        frame[key] = _sym(hit.get("metadata", {}).get(key))
+                candidates[fid] = frame
+    candidates.update(current)
+    return candidates
 
 
 def _relations_to_sexpr(relations: list[dict[str, Any]]) -> str:
@@ -583,24 +399,28 @@ def _relations_to_sexpr(relations: list[dict[str, Any]]) -> str:
 # -----------------------------------------------------------------------------
 
 def cfv2_compose_frame_relations(
-    compact_frames_repr: str,
+    compact_frames_repr: str | list,
     query_frame_id_repr: str,
     relation_classes_repr: str,
     embedding_provider_repr: str = "OpenAI",
     top_k: int = 5,
-    current_frames_repr: str = "()",
+    current_frames_repr: str | list = "()",
+    focus_id_repr: str = "()",
+    channel_repr: str = "",
+    existing_relations_repr: str = "()",
 ) -> str:
-    """
+    """Retrieve candidate frames and prove direct relations without a chat request.
+
     Args:
         compact_frames_repr:
-            repr string containing compact Frame atoms, with no embedding field.
+            compact Frame atoms as PeTTa lists or legacy text.
 
         query_frame_id_repr:
             current/new frame ID.
 
         relation_classes_repr:
             allowed classes, e.g.
-            (DuplicateOf ContinuationOf SubgoalOf ParentOf DependsOn Blocks
+            (DuplicateOf ContinuationOf FollowUp SubgoalOf ParentOf DependsOn Blocks
              Supersedes SameProject SameFailureCluster RelatedButSeparate Unrelated)
 
         embedding_provider_repr:
@@ -612,18 +432,24 @@ def cfv2_compose_frame_relations(
         current_frames_repr:
             current-session compact frames; later snapshots of the same ID win.
             Refreshes retrieved candidate context without changing embeddings.
+        focus_id_repr:
+            frame in focus before admission, for explicit resume requests.
+        channel_repr:
+            message format for extracting the sender from user directives.
+        existing_relations_repr:
+            current relation space, used only for graph consistency checks.
 
     Returns:
         String S-expression:
         ((Relation (FrameID-1 FrameA) (FrameID-2 FrameB)
-                   (Class ContinuationOf) (Reason "...") (Confidence 0.8600)) ...)
+                   (Class ContinuationOf) (Reason "...") (Confidence 1.0000)) ...)
     """
     provider = _provider_name(embedding_provider_repr)
     frames = _parse_frame_sketches(compact_frames_repr)
     query_frame_id = _sym(query_frame_id_repr)
     relation_classes = _parse_relation_classes(relation_classes_repr)
 
-    if not frames or not query_frame_id:
+    if not frames or query_frame_id == "UNKNOWN" or not relation_classes or top_k <= 0:
         return "()"
 
     frame_by_id = {frame["frameID"]: frame for frame in frames}
@@ -631,30 +457,26 @@ def cfv2_compose_frame_relations(
     if query_frame is None:
         return "()"
 
-    computed_embeddings = _upsert_changed_frames(frames, provider)
-
-    query_embedding = computed_embeddings.get(query_frame_id)
-    if query_embedding is None:
-        query_embedding = _embed_texts([_frame_document(query_frame)], provider)[0]
-
-    hits = _search_top_k(query_frame, query_embedding, provider, top_k)
-    if not hits:
-        return "()"
-
-    hits = hits.copy()
-    current_frames = {frame["frameID"]: frame
-                      for frame in _parse_frame_sketches(current_frames_repr)}
-    for index, hit in enumerate(hits):
-        frame = current_frames.get(hit["frameID"])
-        if frame is not None:
-            metadata = {**hit["metadata"], **{key: frame[key] for key in
-                        ("status", "priority", "parentID", "source", "mode")}}
-            metadata.pop("contentHash", None)
-            hits[index] = {**hit, "document": _frame_document(frame), "metadata": metadata}
-
+    embed_objects = None
     try:
-        relations = _classify_relations(query_frame, hits, relation_classes)
-    except (RuntimeError, ValueError) as error:
-        logger.warning("Frame %s relationship classification failed: %s", query_frame_id, error)
-        return "()"
+        computed_embeddings = _upsert_changed_frames(frames, provider)
+        query_embedding = computed_embeddings.get(query_frame_id)
+        if query_embedding is None:
+            query_embedding = _embed_texts([_frame_document(query_frame)], provider)[0]
+    except _LocalEmbeddingUnavailable:
+        logging.getLogger(__name__).warning("Local embedding unavailable, using direct frame evidence")
+        hits = []
+    else:
+        hits = _search_top_k(query_frame, query_embedding, provider, top_k)
+        # The comparison thresholds are specific to the local E5 encoder.
+        if provider.casefold() == "local":
+            embed_objects = getattr(lib_llm_ext, "useLocalEmbedding", None)
+    candidates = _candidates(hits, current_frames_repr)
+    candidates.pop(query_frame_id, None)
+    relations = frame_algebra.compose(
+        query_frame, candidates, {hit["frameID"] for hit in hits},
+        relation_classes, _sym(focus_id_repr), top_k, _sym(channel_repr),
+        existing=_existing_edges(existing_relations_repr),
+        embed_objects=embed_objects,
+    )
     return _relations_to_sexpr(relations)

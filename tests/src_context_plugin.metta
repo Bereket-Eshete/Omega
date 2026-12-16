@@ -51,6 +51,110 @@
 !(test (> (string_length (getContextFramePrompt)) 0) True)
 !(test (contains-text (once (context-event Prompt)) "ordinary conversation history") False)
 
+; Exercise admission, the Python bridge and the resulting prompt with no retrieval hits.
+(= (commchannel) telegram)
+(= (embeddingprovider) Local)
+(= (test-resume-current)
+   (cfv2-compose-relations Probe
+      (Frame (frameID Probe) (source UserDirective) (status Active)
+         (deliverables ("[51] [2] Lea: Keep going.")))))
+!(let $stub (py-call (frame_tools.offline_frame_search))
+   (progn
+     (change-state! &cfv2-root-mode Fast)
+     (once (new-frame (string-safe (repr "[51] [1] Lea: Sketch a garden."))))
+     (once (cfv2-load-frame (get-state &cfv2-last-admitted-frame-id)))
+     (test (contains-text (repr (test-resume-current)) "ContinuationOf") True)
+     (change-state! &cfv2-relational-space
+        ((Relation (FrameID-1 Probe) (FrameID-2 (cfv2-root-current-frame-id))
+            (Class RelatedButSeparate) (Reason "isolated") (Confidence 1.0))))
+     (test (test-resume-current) ())
+     (once (new-frame (string-safe (repr "[51] [2] Lea: Keep going."))))
+     (py-call (.stop $stub))
+     (test (contains-text (repr (get-state &cfv2-relational-space)) "ContinuationOf") True)
+     (once (cfv2-load-frame (get-state &cfv2-last-admitted-frame-id)))
+     (test (contains-text (repr (cfv2-related-frames-for-prompt)) "Sketch a garden") True)
+     (cfv2-init-context-frames)))
+
+; Python channel strings reach repr without the quotes around a MeTTa literal.
+(= (test-admit-message $text)
+   (once (context-event (Input (string-safe (repr $text)) True))))
+
+(= (test-focus-telegram $chat $id $text)
+   (progn
+      (test-admit-message (py-call (frame_tools.telegram_message $chat $id $text)))
+      (once (switch-frame (get-state &cfv2-last-admitted-frame-id)))))
+
+; Only the candidate is retrieved. A rival's live claim must still count.
+(= (test-plan $text $entry)
+   (progn
+      (test-admit-message $text)
+      (once (switch-frame (get-state &cfv2-last-admitted-frame-id)))
+      (if (== $entry ()) ()
+          (let ($key $value) $entry (once (ctx-add-result $key $value))))
+      (cfv2-root-current-frame-id)))
+
+(= (test-composition-case ($id $plan $rival $entry $text $relation $level))
+   (let* (($_ (cfv2-init-context-frames))
+          ($other (if (== $rival ()) () (test-plan $rival $entry)))
+          ($candidate (test-plan $plan $entry))
+          ($search (py-call (frame_tools.offline_frame_search $candidate)))
+          ($_ (test-admit-message $text))
+          ($_ (py-call (.stop $search)))
+          ($query (get-state &cfv2-last-admitted-frame-id))
+          ($focus (cfv2-root-current-frame-id))
+          ($active (cfv2ActiveFrameSpace))
+          ($edges (get-state &cfv2-relational-space))
+          ($_ (once (switch-frame $query)))
+          ($outcome (py-call (frame_tools.composition_outcome
+             $candidate $other $query $focus $active $edges
+             (cfv2-related-frames-for-prompt) $relation $level))))
+      (test (Case $id (cfv2-root-current-frame-id) $outcome) (Case $id $query True))))
+
+!(let* (($cases (py-call (frame_tools.composition_cases)))
+        ($stub (py-call (frame_tools.offline_frame_search)))
+        ($runs (collapse (let $case (superpose $cases) (once (test-composition-case $case))))))
+   (progn
+      (py-call (.stop $stub))
+      (cfv2-init-context-frames)
+      (test (size-atom $runs) (size-atom $cases))))
+
+; A numbered item must not hide a later producer's live results.
+!(let* (($stub (py-call (frame_tools.offline_frame_search)))
+        ($_ (test-focus-telegram 51 1 "Lea: Sketch a garden."))
+        ($_ (once (ctx-add-result "output" "garden.svg")))
+        ($_ (test-focus-telegram 51 2 "Lea: 1) Check schedule"))
+        ($_ (test-focus-telegram 51 3 "Lea: Sketch another garden."))
+        ($_ (once (ctx-add-result "output" "garden.svg")))
+        ($_ (once (ctx-add-result "output" "map.svg")))
+        ($_ (test-focus-telegram 51 4 "Lea: Revise garden.svg."))
+        ($ambiguous (cfv2-related-frames-for-prompt))
+        ($_ (test-focus-telegram 51 5 "Lea: Revise map.svg."))
+        ($unique (cfv2-related-frames-for-prompt))
+        ($_ (test-focus-telegram 66 1 "Fred: Revise map.svg."))
+        ($otherChat (cfv2-related-frames-for-prompt)))
+   (progn
+     (py-call (.stop $stub))
+     (cfv2-init-context-frames)
+     (test $ambiguous ())
+     (test (contains-text (repr $unique) "Sketch another garden") True)
+     (test $otherChat ())))
+
+; Tool descriptions alone cannot establish that two user frames share a chat.
+!(let $stub (py-call (frame_tools.offline_frame_search))
+   (progn
+     (test-focus-telegram 51 1 "Lea: Prepare a drawing.")
+     (once (new-frame "Sketch a garden"))
+     (once (switch-frame (get-state &cfv2-last-admitted-frame-id)))
+     (once (ctx-add-result "output" "garden.svg"))
+     (test-focus-telegram 66 1 "Fred: Prepare a brochure.")
+     (once (new-frame "Revise garden.svg"))
+     (py-call (.stop $stub))
+     (once (switch-frame (get-state &cfv2-last-admitted-frame-id)))
+     (let $observed ((get-state &cfv2-relational-space) (cfv2-related-frames-for-prompt))
+       (progn
+         (cfv2-init-context-frames)
+         (test $observed (() ()))))))
+
 !(change-state! &cfv2-current-frame-id FrameOne)
 !(test (collapse (cfv2-has-current-frame)) (True))
 !(test (contains-text (once (context-event Prompt)) "FrameOne") True)

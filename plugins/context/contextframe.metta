@@ -1,10 +1,5 @@
 (= (getFrameSkillsCompact) (getSkills))
 
-;; TODO: Frame composition is now based on semantic search and LLM classification,
-;;       for the future development it should avoid LLM classification and just
-;;       use symbolic reasoning, of course there is an issue of not enough dataset,
-;;       try to explore factor graph based reasoning of PLN/NAL it seems like a good approach
-
 (= (cfv2ModeFast) Fast)
 (= (cfv2ModeSlow) Slow)
 
@@ -628,7 +623,7 @@
                 (cfv2-prune-summary (cfv2-get-frame-prune-record $frameID))))
           ($deliverables $description)
           ($subframe (cfv2-create-sub-frame $frameID $subFrameSpaceID $goalSpaceID $description $source $priority $deliverables))
-          ($compFrame (Frame (frameID $frameID) (parent-frameID ()) (source $source) (priority $priority) (status Active) (frame-mode $mode) (deliverables ($deliverables)) (results ())))
+          ($compFrame (Frame (frameID $frameID) (parent-frameID ()) (source $source) (priority $priority) (status Active) (frame-mode $mode) (deliverables ($deliverables)) (results ()) (created-at $now)))
           ($relation (cfv2-compose-relations $frameID $compFrame))
           ($_ (change-state! &cfv2-relational-space (append (get-state &cfv2-relational-space) $relation)))
           ($frame (Frame
@@ -704,7 +699,8 @@
       (Frame $id $parent $source $priority $goals $status $mode $hypotheses $method
          $history $modules $budget $constraints $deliverables $subframes $results
          $createdAt $updatedAt $completedAt $summary))
-   (Frame $id $parent $source $priority $status $mode $deliverables $results))
+   (Frame $id $parent $source $priority $status $mode $deliverables $results
+      $constraints $summary $createdAt))
 
 ;; The hot cache comes last so its current values override the saved snapshot.
 (= (cfv2-classification-frames)
@@ -719,12 +715,15 @@
    (sread
       (py-call
          (frame_relation.cfv2_compose_frame_relations
-            (repr ($compFrame))
+            $compFrame
             (repr $queryFrameID)
             (repr (cfv2-relation-types))
             (repr (embeddingprovider))
             5
-            (repr (cfv2-classification-frames))))))
+            (cfv2-classification-frames)
+            (repr (cfv2-root-current-frame-id))
+            (repr (commchannel))
+            (repr (get-state &cfv2-relational-space))))))
 
 ;; To be used as a tool for the agent.
 (= (cfv2-get-relation $currentframeID)

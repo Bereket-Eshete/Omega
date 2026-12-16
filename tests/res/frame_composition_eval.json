@@ -1,0 +1,183 @@
+[
+  {
+    "id": "message-replayed",
+    "candidate": "[51] [1] Lea: Reserve the studio",
+    "query": "[51] [1] Lea: Reserve the studio",
+    "relation": "DuplicateOf", "prompt": "Working",
+    "evidence": "The chat, sender, message ID and directive all match."
+  },
+  {
+    "id": "message-edited",
+    "candidate": "[51] [1] Lea: Reserve the studio",
+    "query": "[51] [1] Lea: Reserve the auditorium",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "The message ID survived an edit that changed the task."
+  },
+  {
+    "id": "resume-focus",
+    "candidate": "[51] [1] Lea: Sketch the garden",
+    "query": "[51] [2] Lea: Keep going",
+    "relation": "ContinuationOf", "prompt": "Working",
+    "evidence": "The same sender resumes the open plan in focus."
+  },
+  {
+    "id": "other-sender",
+    "candidate": "[51] [1] Lea: Sketch the garden",
+    "query": "[51] [2] Sam: Keep going",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "Focus alone cannot identify what Sam wants to resume."
+  },
+  {
+    "id": "revise-output",
+    "candidate": "[51] [1] Lea: Draw the trail map",
+    "entry": ["output", "trail.svg"],
+    "query": "[51] [2] Lea: Revise trail.svg",
+    "relation": "FollowUp", "prompt": "Working",
+    "evidence": "The candidate recorded the file to be revised."
+  },
+  {
+    "id": "revise-promise",
+    "candidate": "[51] [1] Lea: Create trail.svg",
+    "query": "[51] [2] Lea: Revise trail.svg",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "A request to create the file does not establish that it exists."
+  },
+  {
+    "id": "agreed-step",
+    "candidate": "[51] [1] Lea: Plan the concert",
+    "entry": ["step", "Book the choir"],
+    "query": "[51] [2] Lea: Book the choir",
+    "relation": "SubgoalOf", "prompt": "Working",
+    "evidence": "One plan owns the requested step."
+  },
+  {
+    "id": "competing-plans",
+    "candidate": "[51] [1] Lea: Plan the concert",
+    "rival": "[51] [3] Lea: Organize the festival",
+    "entry": ["step", "Book the choir"],
+    "query": "[51] [4] Lea: Book the choir",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "A second plan outside the shortlist recorded the same step."
+  },
+  {
+    "id": "plan-includes-work",
+    "candidate": "[51] [1] Lea: Build the warehouse",
+    "query": "[51] [2] Lea: Own the rollout, including the warehouse",
+    "relation": "ParentOf", "prompt": "Working",
+    "evidence": "The incoming plan explicitly includes the earlier build task."
+  },
+  {
+    "id": "plan-mentions-object",
+    "candidate": "[51] [1] Lea: Build the warehouse",
+    "query": "[51] [2] Lea: Inspect the warehouse",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "Mentioning the same building establishes no ownership."
+  },
+  {
+    "id": "require-output",
+    "candidate": "[51] [1] Lea: Collect tide levels",
+    "entry": ["output", "tides.csv"],
+    "query": "[51] [2] Lea: Use tides.csv to make a chart",
+    "relation": "DependsOn", "prompt": "Dependency",
+    "evidence": "The query needs an input with one known producer."
+  },
+  {
+    "id": "competing-producers",
+    "candidate": "[51] [1] Lea: Collect tide levels",
+    "rival": "[51] [3] Lea: Import the harbor readings",
+    "entry": ["output", "tides.csv"],
+    "query": "[51] [4] Lea: Use tides.csv to make a chart",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "The second producer outside the shortlist makes the input ambiguous."
+  },
+  {
+    "id": "supply-required-input",
+    "candidate": "[51] [1] Lea: Prepare a budget",
+    "entry": ["requires", "prices.csv"],
+    "query": "[51] [2] Lea: Create prices.csv",
+    "relation": "Blocks", "prompt": "Dependency",
+    "evidence": "The earlier frame requires the file promised by the incoming frame."
+  },
+  {
+    "id": "mentioned-input",
+    "candidate": "[51] [1] Lea: Prepare a budget",
+    "entry": ["note", "prices.csv"],
+    "query": "[51] [2] Lea: Create prices.csv",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "A note containing a filename supplies no requirement."
+  },
+  {
+    "id": "replace-booking",
+    "candidate": "[51] [1] Lea: Reserve a taxi",
+    "query": "[51] [2] Lea: Replace the taxi with a bus",
+    "relation": "Supersedes", "prompt": "Reference",
+    "evidence": "The replacement names the previous booking. Omit its history."
+  },
+  {
+    "id": "another-booking",
+    "candidate": "[51] [1] Lea: Reserve a taxi",
+    "query": "[51] [2] Lea: Reserve a bus",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "The new request does not cancel or replace the taxi."
+  },
+  {
+    "id": "shared-project",
+    "candidate": "[51] [1] Lea: Price the materials",
+    "entry": ["project", "Maple.West"],
+    "query": "[51] [2] Lea: Review deadlines for project Maple.West",
+    "relation": "SameProject", "prompt": "Reference",
+    "evidence": "Both tasks identify the same project and remain separate."
+  },
+  {
+    "id": "different-project",
+    "candidate": "[51] [1] Lea: Price the materials",
+    "entry": ["project", "Maple.West"],
+    "query": "[51] [2] Lea: Review deadlines for project Maple.East",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "The shared prefix does not identify the same project."
+  },
+  {
+    "id": "shared-incident",
+    "candidate": "[51] [1] Lea: Investigate a timeout",
+    "entry": ["incident", "INC-43.1"],
+    "query": "[51] [2] Lea: Replay incident INC-43.1",
+    "relation": "SameFailureCluster", "prompt": "Reference",
+    "evidence": "The exact incident ID joins different investigations."
+  },
+  {
+    "id": "different-incident",
+    "candidate": "[51] [1] Lea: Investigate a timeout",
+    "entry": ["incident", "INC-43.1"],
+    "query": "[51] [2] Lea: Investigate a timeout for incident INC-43.2",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "Similar symptoms belong to different incident IDs."
+  },
+  {
+    "id": "isolate-map",
+    "candidate": "[51] [1] Lea: Draw a map",
+    "query": "[51] [2] Lea: Keep this separate from the map",
+    "relation": "RelatedButSeparate", "prompt": "Excluded",
+    "evidence": "Explicit isolation must persist as an exclusion edge."
+  },
+  {
+    "id": "unknown-isolation-target",
+    "candidate": "[51] [1] Lea: Draw a map",
+    "query": "[51] [2] Lea: Keep this separate from the schedule",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "The exclusion names a different target."
+  },
+  {
+    "id": "disjoint-map",
+    "candidate": "[51] [1] Lea: Draw a map",
+    "query": "[51] [2] Lea: Unrelated to the map",
+    "relation": "Unrelated", "prompt": "Excluded",
+    "evidence": "An explicit disjointness proof is recognized and omitted from storage."
+  },
+  {
+    "id": "insufficient-evidence",
+    "candidate": "[51] [1] Lea: Draw a map",
+    "query": "[51] [2] Lea: Choose a venue",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "No evidence is different from explicit disjointness."
+  }
+]

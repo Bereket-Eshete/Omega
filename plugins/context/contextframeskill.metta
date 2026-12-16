@@ -31,6 +31,7 @@
        "- Inspect frame relations/dependency of the composed frames: show-frame-relation frameID" (newline)
        "- Record hypothesis: ctx-add-hypothesis id hypothesis" (newline)
        "- Record result: ctx-add-result variant metrics" (newline)
+       "- For verified facts use output (produced path), requires (input), step (agreed task), project or incident (ID), result or decision. Use note for other text." (newline)
        "- Complete to short-term state: complete-goals-stm summary" (newline)
        "- Complete with durable reusable memory: complete-goals-ltm summary" (newline)
        "- Clear transient frame data: clear-frame-junk summary"))

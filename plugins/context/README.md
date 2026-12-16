@@ -4,26 +4,202 @@ This plugin supplies frame-based working context, frame management tools, and
 frame result recording. It owns the frame state, Python helpers, relation
 backend, and runtime prompt in this directory.
 
-Relationship classification requests JSON text through the selected provider's
-configured connection, without defining a tool. The plugin parses the response;
-classification failures are logged and leave the new frame without relations.
-Query IDs must match the submitted frame. Retrieved candidates use current-session
-status and results when available; retrieval still uses the stored embeddings.
+## How frame composition works
 
-The prompt includes compact content from up to five distinct frames linked from
-the current frame. Working context covers `ContinuationOf`, `FollowUp`,
-`DuplicateOf`, `SubgoalOf` and `ParentOf`. Dependency context (`DependsOn`,
-`Blocks`) supplies task descriptions, status, results and summaries without
-adopting goals or constraints. Reference context (`SameProject`,
-`SameFailureCluster`, `Supersedes`) omits goals, constraints and deliverables;
-`Supersedes` also omits history to avoid carrying earlier directives forward.
-`RelatedButSeparate`, `Unrelated` and unknown classes are excluded. For conflicting
-labels on one pair, exclusion takes precedence, followed by `Supersedes`, then
-Working, Dependency and Reference context.
+When Omega admits a frame, [the composer](frame_relation.py) uses Chroma and
+the configured embeddings to retrieve candidates. The [symbolic rules](frame_algebra.py)
+decide which links to publish without a chat model. Chroma distance ranks candidates.
+The latest live snapshot wins over the stored sketch. Direct frame references,
+recorded steps, identified dependencies, output references and the focus of
+an unqualified resume can take priority over the shortlist. The normal limit
+is five frames.
+
+MeTTa passes live frames as nested fields so punctuation in messages cannot
+change frame boundaries. Stored Chroma sketches still use the text format.
+On Telegram, user-directed frames need a chat ID to participate in composition.
+A tool-created task without a route stays separate even if a frame is focused.
+
+The [extractor](frame_evidence.py) reads the query **Q**, candidates **P** and
+other session frames. A frame carries its source, scope, task and state. A temporary
+graph indexes titles, qualified plans, steps and outputs by their owners. For
+example, `Q → requires → prices.csv ← provides ← P` supports `DependsOn(Q, P)`
+only when the scope matches and P is the unique provider. A competing writer
+outside the shortlist can invalidate that inference. The graph is discarded
+after admission. Only direct outgoing `Relation` atoms are saved in MeTTa.
+
+For example, “Build the kiosk for Pine. It must produce receipts.” assigns
+receipt production to the kiosk. “Implement receipt generation for Pine” can
+therefore be its subgoal. A component that validates receipts is a different
+candidate. Explicit parent IDs and unique recorded steps take priority.
+Otherwise the graph checks all possible owners together, including named
+plans, plans that explicitly include the task and declared responsibilities.
+If they disagree, it withholds the inferred link in either direction.
+
+With the Local provider, [object comparison](frame_objects.py) can support
+`SubgoalOf` when the chat, scope and action already agree. For example, a plan
+that must create thumbnail images can own a request for thumbnail generation.
+The composer compares short object descriptions, their wording in a shared
+sentence, and the final noun or a single changed modifier. The thresholds
+are specific to Omega's local E5 model. No extra text goes to an external
+provider.
+
+A weaker match or a spelling that differs only in spacing can flag a rival
+owner. Neither can establish ownership by itself. The graph checks all rivals,
+including qualified assignments outside the shortlist. It encodes at most one
+batch of 64 distinct strings per admission.
+
+Without local object comparison, a sole exact or initialism match can still
+win. If another plan claims the same action in the same chat and scope, the
+composer withholds the inferred parent. For example, “send SMS” and “deliver
+text messages” could describe the same work. This rule also applies when
+comparison fails or exceeds the batch limit. Explicit parent IDs and unique
+recorded steps remain usable even when local retrieval fails.
+
+The existing `ctx-add-result variant metrics` tool can record facts. Use
+`output` for a produced path, `requires` for a required input, `step` for
+an agreed plan step, `project` or `incident` for an established identifier,
+and `result` or `decision` for an outcome. For example, `(Entry output "prices.csv")`
+asserts a file, while mentioning that path in a note does not. Use the complete
+path or versioned identifier when it matters. The composer reads these entries
+from the live snapshot without re-embedding the frame.
+
+## Relational algebra
+
+Let **F** be the frame IDs represented by the query, live snapshots and
+retrieved sketches. Let **L** be the 12 labels below. For a fixed admission,
+`prove` defines a partial function **F × F ⇀ L**.
+It considers distinct frames in the same chat and selects at most one label
+for each ordered pair **(Q, P)**. An internal `SubFrame` and its goal belong
+to their owning frame. Their existence supplies no evidence of a second
+full frame or a parent link.
+
+### Direct evidence
+
+Write **H(Q, P)** for “Q is a direct part of P” and **D(Q, P)** for
+“Q requires P”. The converse **R⁻¹(Q, P)** means **R(P, Q)**.
+Key equality requires one complete known value on each frame and agreement
+between them. Dotted identifiers retain their suffixes. Empty result entries
+provide no evidence. When a directive contains an unresolved “unrelated to”
+clause, shared keys cannot grant access.
+**T(Q, P)** allows missing creation times
+and otherwise requires **created(P) ≤ created(Q)**.
+
+| Label from Q to P | Required evidence or operation | Prompt level alone |
+| --- | --- | --- |
+| DuplicateOf | Same routed message and directive, explicit repeat of P, or identical open project work with matching source, sender, output and constraints and no message IDs. An explicit repeat is directional. | Working |
+| ContinuationOf | T and a request to resume an identified open P. A bare resume requires compatible focus, sender and source. | Working |
+| FollowUp | T and a request extending an observed result or decision of P. A file target requires that observed output. An explicit frame ID can also refer to a completion summary. | Working |
+| SubgoalOf | H, supported by a parent ID, a unique recorded step, an explicit assignment or a uniquely matching scoped plan or responsibility. | Working |
+| ParentOf | H⁻¹. Apply the same direct part test with P as child. | Working |
+| DependsOn | D, supported by a required frame ID or a unique eligible provider of a required input. A promised output can establish need before delivery. | Dependency |
+| Blocks | D⁻¹. P requires Q. This leaves both statuses unchanged. | Dependency |
+| Supersedes | T and an explicit replacement of P. Replacing a constrained frame requires its ID. | Reference without history |
+| SameProject | Key equality for the project ID. | Reference |
+| SameFailureCluster | Key equality for the incident ID. Similar symptoms alone are insufficient. | Reference |
+| RelatedButSeparate | An explicit instruction to isolate this work from P. Save a directed exclusion. | Excluded |
+| Unrelated | Explicit disjointness. Omit the pair from new proposals. | Excluded if stored |
+
+The table describes evidence. [Rule order](frame_algebra.py) decides which
+proof wins. Explicit isolation and disjointness are checked first. An existing
+exclusion vetoes only the same ordered pair. Among structural and shared facts
+the priority is hierarchy, dependency, incident, then project. Within a
+structural family, zero supported directions means try the next rule, one
+selects its label, and two veto the pair. The allowed-label filter runs
+after proof selection and cannot promote a weaker label.
+
+Key equality is symmetric and transitive on frames with a known key.
+Published labels need neither property. If A, B and C share a project
+and only A and C share an incident, A → B and B → C can both be
+`SameProject` while A → C is `SameFailureCluster`.
+
+### Paths and cycles
+
+For each label **r**, collect ordered pairs **Rᵣ** from saved links, live
+parent and requirement facts, and the entire batch of proposed links.
+Saved paths can traverse IDs absent from **F**. A saved link alone cannot
+prove a fresh proposal. Normalize the four structural labels into two
+independent graphs.
+
+```text
+G_H = R_SubgoalOf ∪ (R_ParentOf)⁻¹     child → parent
+G_D = R_DependsOn ∪ (R_Blocks)⁻¹       consumer → provider
+```
+
+In either graph **G**, the relational product **G²** contains **(a, c)**
+when some **b** connects **(a, b)** and **(b, c)** in **G**. Its transitive
+closure **G⁺ = G ∪ G² ∪ G³ ∪ …** represents reachability. The cycle check
+rejects a proposed normalized edge **(a, b)** exactly when **(b, a) ∈ G⁺**.
+The proposal already provides the outward edge, so a single search per
+proposed structural label suffices to find all paths back to the query.
+Check the full batch before limiting results, since two proposals can
+close a cycle together. Existing edges remain unchanged.
+
+For example, saved links `SubgoalOf(A, B)` and `ParentOf(C, B)` make C
+an ancestor of A. The path rules out `SubgoalOf(C, A)`. It grants A no
+access to C and implies no dependency. No label automatically publishes
+its converse or a multi-hop link.
+
+### Evaluating proposals
+
+The [labeled cases](../../tests/res/frame_composition_eval.json) pair each of
+the 12 relationships with a control. Each case includes the candidate, incoming
+message, evidence, expected proof and prompt access. An optional `entry` is a
+recorded result. If a `rival` is present, it records the same entry but stays
+outside the retrieval shortlist.
+
+Run `python3 -m pytest tests/test_frame_provider_integration.py` to check the
+proof, including the difference between `Unrelated` and `null` (no proof).
+Run `sh tests/mettatest.sh` with PeTTa configured to exercise the same cases
+through the plugin. The test supplies a fixed shortlist, checks the exact
+stored edges at admission, then switches to the new frame and checks its
+related context. Admission must preserve focus, status and frame hierarchy.
+The examples check specific rules. They do not estimate accuracy on arbitrary
+requests.
+
+For offline evaluation, call `frame_algebra.compose` with parsed snapshots,
+candidate IDs, allowed labels, focus, limit and optional prior edges as
+`(source, label, target)` tuples. To enable object comparison, pass
+`embed_objects` as a function that maps a list of strings to the corresponding
+local E5 vectors. The composer returns proposals without writing to Chroma,
+changing a frame or updating the relation space.
+
+Free-text matching is deliberately limited. It recognizes direct requests,
+explicit references and a few named plan types such as building, testing and
+documentation. It also recognizes simple assignments to a named component
+and direct statements of what it must produce or deliver. It cannot reliably
+resolve arbitrary paraphrases, conditions or multiple actions in one message.
+An undecided pair has no proof. An explicit `Unrelated` proof also yields
+no published link. `Confidence 1.0000` records a rule match, with no estimate
+of semantic probability. Later results can inform new admissions. Existing
+edges are not recomputed when a frame changes.
+
+## Prompt access
+
+For each ordered pair **(Q, P)**, [MeTTa](contextframe.metta) collects
+the set of stored outgoing labels. Combining sets by union makes order
+and duplicates irrelevant to access. The decision is equivalent to taking
+the maximum under this precedence order.
+
+```text
+Absent < Reference < Dependency < Working < Replacement < Veto
+```
+
+The empty set starts at Absent. An unknown label or either exclusion
+contributes Veto. Both Absent and Veto deny access, but only Veto overrides
+positive labels. `Supersedes` contributes Replacement, which gives Reference
+without history. This distinction matters when combining labels.
+`FollowUp` combined with `SameProject` gives Working, while `FollowUp`
+combined with `Supersedes` gives Reference without history.
+
+The prompt includes up to five distinct related frames. Working context
+includes the goals and constraints fields. Dependency context omits both
+and retains deliverables. Reference context also omits the deliverables
+field. All three can include status, results and a completion summary.
+History, when included, may still mention values from omitted fields.
 
 Related content retains its source frame, status and relation direction.
 Composition does not merge goals, change focus or complete related frames. It uses
-the current session's active and completed frame spaces; links to older Chroma
+the current session's active and completed frame spaces. Links to older Chroma
 sketches without a full frame in those spaces do not contribute content.
 Related history includes recorded tool batches, including the batch that completed
 the frame.

@@ -1,4 +1,4 @@
-"""Frame classification uses the configured provider without agent tool calls."""
+"""Exercise the public composer with offline retrieval and no model client."""
 from copy import deepcopy
 import importlib.util
 import json
@@ -8,173 +8,452 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import providers
+
+
+CLASSES = """(DuplicateOf ContinuationOf FollowUp SubgoalOf ParentOf DependsOn
+              Blocks Supersedes SameProject SameFailureCluster RelatedButSeparate Unrelated)"""
+CASES = json.loads((Path(__file__).parent / 'res/frame_composition_eval.json').read_text(encoding='utf-8'))
 
 
 @pytest.fixture
-def relations(monkeypatch):
-    # These services are not involved in the provider adapter; keep tests offline.
+def backend(monkeypatch):
     monkeypatch.setitem(sys.modules, 'chromadb', SimpleNamespace())
-    monkeypatch.setitem(sys.modules, 'openai', SimpleNamespace(OpenAI=object))
-    monkeypatch.setitem(sys.modules, 'lib_llm_ext', Mock())
+    monkeypatch.setitem(sys.modules, 'openai', SimpleNamespace(OpenAI=None))
+    monkeypatch.setitem(sys.modules, 'lib_llm_ext', SimpleNamespace())
     path = Path(__file__).resolve().parents[1] / 'plugins/context/frame_relation.py'
-    spec = importlib.util.spec_from_file_location('frame_relation_under_test', path)
+    monkeypatch.syspath_prepend(str(path.parent))
+    spec = importlib.util.spec_from_file_location('frame_relation', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    monkeypatch.setattr(module, 'config_get_by_key', lambda key, default=None: default)
     return module
 
 
-def _select_provider(monkeypatch, relations, api, response=None, error=None):
-    client = Mock()
-    create = client.responses.create if api == 'input' else client.chat.completions.create
-    create.return_value = response
-    create.side_effect = error
-    delegate = SimpleNamespace(
-        name='ConfiguredProvider', _client=None, _ensure_client=Mock(),
-        convert_request=Mock(return_value={
-            'model': 'configured-model', api: 'converted messages',
-            'reasoning': {'effort': 'low'},
-            'tools': [], 'tool_choice': 'required',
-        }),
-    )
-    delegate._ensure_client.side_effect = lambda: setattr(delegate, '_client', client)
-    monkeypatch.setattr(providers, '_llmprovider', SimpleNamespace(delegate=delegate), raising=False)
-    monkeypatch.setattr(relations.lib_llm_ext, '_retrying', lambda call, provider: call(), raising=False)
-    return delegate, create
+@pytest.fixture
+def relations(backend):
+    backend._upsert_changed_frames = Mock(return_value={'Q': [1.0]})
+    backend._search_top_k = Mock(return_value=[{'frameID': 'P', 'document': '', 'distance': 0.0}])
+    return backend
 
 
-@pytest.mark.parametrize('api', ['messages', 'input'])
-def test_classifier_reads_json_from_the_configured_client(relations, monkeypatch, api):
-    expected = {'relations': [{'frameID1': 'A', 'frameID2': 'B', 'class': 'FollowUp',
-                               'reason': 'Continues the prior work', 'confidence': 0.9}]}
-    text = json.dumps(expected)
-    if api == 'input':
-        response = SimpleNamespace(output=[
-            SimpleNamespace(type='reasoning', content=[]),
-            SimpleNamespace(type='message', content=[
-                SimpleNamespace(type='output_text', text=text)]),
-        ])
-    else:
-        response = SimpleNamespace(choices=[SimpleNamespace(
-            message=SimpleNamespace(content=text, tool_calls=[]))])
-    delegate, create = _select_provider(monkeypatch, relations, api, response)
-    settings = {'maxOutputToken': 100, 'reasoningMode': 'low'}
-    monkeypatch.setattr(relations, 'config_get_by_key',
-                        lambda key, default=None: settings.get(key, default))
-
-    assert relations._call_classifier_llm({'query_frame': {'frameID': 'A'}}) == expected
-    delegate._ensure_client.assert_called_once()
-    request = delegate.convert_request.call_args.args[0]
-    assert request.tools == []
-    assert request.max_tokens == 100
-    assert request.reasoning_mode == 'low'
-    assert '"frameID": "A"' in request.messages[-1].content
-    create.assert_called_once_with(**{
-        'model': 'configured-model', api: 'converted messages', 'reasoning': {'effort': 'low'},
-    })
-    assert delegate.convert_request.return_value['tools'] == []
-    assert delegate.convert_request.return_value['tool_choice'] == 'required'
+def frame(fid, task, extra='', status='Active', source='UserDirective'):
+    return (f'(Frame (frameID {fid}) (source {source}) (status {status}) '
+            f'(deliverables ("{task}")) {extra})')
 
 
-@pytest.mark.parametrize('api,response', [
-    ('messages', SimpleNamespace(choices=[])),
-    ('messages', SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None))])),
-    ('messages', SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='  '))])),
-    ('messages', SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=42))])),
-    ('input', SimpleNamespace(output=[])),
-    ('input', SimpleNamespace(output=[SimpleNamespace(type='reasoning', content=[])])),
+def compose(relations, query, *snapshots, focus='()', classes=CLASSES, limit=5):
+    return relations.cfv2_compose_frame_relations(
+        query, 'Q', classes, 'Local', limit, '(' + ' '.join(snapshots) + ')', focus)
+
+
+@pytest.mark.parametrize('query,candidate,label', [
+    (frame('Q', '[71] [4] Lea: Draw the garden'), frame('P', '[71] [4] Lea: Draw the garden'), 'DuplicateOf'),
+    (frame('Q', 'Write map.svg for project Oak'), frame('P', 'Write map.svg for project Oak'), 'DuplicateOf'),
+    (frame('Q', 'Continue the report'), frame('P', 'Write the report', status='Suspended'), 'ContinuationOf'),
+    (frame('Q', 'Summarize P'), frame('P', 'Draft minutes', '(completed-summary "Voted")', 'Completed'), 'FollowUp'),
+    (frame('Q', 'Revise map.svg'), frame('P', 'Draw park', '(results ((Entry "output" "map.svg")))'), 'FollowUp'),
+    (frame('Q', 'Collect prices', '(parent-frameID P)'), frame('P', 'Plan a trip'), 'SubgoalOf'),
+    (frame('Q', 'Plan a trip'), frame('P', 'Collect prices', '(parentID Q)'), 'ParentOf'),
+    (frame('Q', 'Build a shelf as part of P'), frame('P', 'Renovate kitchen'), 'SubgoalOf'),
+    (frame('Q', 'Own the rollout, including the warehouse'), frame('P', 'Build the warehouse'), 'ParentOf'),
+    (frame('Q', 'Use bins.csv as input'), frame('P', 'Create bins.csv'), 'DependsOn'),
+    (frame('Q', 'Use brief.md'), frame('P', 'Write brief.md from data.csv'), 'DependsOn'),
+    (frame('Q', 'Book the choir'), frame('P', 'Plan concert', '(results ((Entry step "Book the choir.")))'), 'SubgoalOf'),
+    (frame('Q', 'Write data.csv'), frame('P', 'Write brief', '(results ((Entry requires data.csv)))'), 'Blocks'),
+    (frame('Q', 'Replace P with a bus'), frame('P', 'Reserve a taxi'), 'Supersedes'),
+    (frame('Q', 'Budget for project Elm'), frame('P', 'Buy paint', '(results ((Entry project Elm)))'), 'SameProject'),
+    (frame('Q', 'Investigate incident I-32'), frame('P', 'Replay incident I-32'), 'SameFailureCluster'),
+    (frame('Q', 'Check incident A-123.1'), frame('P', 'Replay incident A-123.1'), 'SameFailureCluster'),
+    (frame('Q', 'Review for project Blue.Hive'), frame('P', 'Plan for project Blue.Hive'), 'SameProject'),
+    (frame('Q', 'Do not use P for project Oak'), frame('P', 'Draw for project Oak'), 'RelatedButSeparate'),
 ])
-def test_classifier_rejects_missing_text(relations, monkeypatch, api, response):
-    _select_provider(monkeypatch, relations, api, response)
-    with pytest.raises(RuntimeError):
-        relations._call_selected_llm('classify A and B', 100, 'low')
+def test_directed_relations(relations, query, candidate, label):
+    result = compose(relations, query, candidate)
+    assert result.startswith(f'((Relation (FrameID-1 Q) (FrameID-2 P) (Class {label}) (Reason "')
+    assert result.endswith('(Confidence 1.0000)))')
 
 
-def test_classifier_reports_client_errors_without_agent_tools(relations, monkeypatch):
-    _select_provider(monkeypatch, relations, 'messages', error=TimeoutError('request timed out'))
-    with pytest.raises(RuntimeError, match='request timed out'):
-        relations._call_selected_llm('classify A and B', 100, 'low')
+def test_evaluation_covers_every_relation():
+    assert {c['relation'] for c in CASES} == set(CLASSES.strip('()').split()) | {None}
+    assert len({c['id'] for c in CASES}) == len(CASES)
 
 
-def test_classifier_reports_unsupported_provider(relations, monkeypatch):
-    monkeypatch.setattr(providers, '_llmprovider', SimpleNamespace(), raising=False)
-    with pytest.raises(RuntimeError):
-        relations._call_selected_llm('classify A and B', 100, 'low')
+@pytest.mark.parametrize('case', CASES, ids=lambda case: case['id'])
+def test_composition_evidence(backend, case):
+    """Check the proof before publication can collapse Unrelated and unknown."""
+    algebra = backend.frame_algebra
+
+    def evidence(fid, task, entries=()):
+        return algebra.extract(dict(frameID=fid, parentID='UNKNOWN', status='Active',
+                                    source='UserDirective', deliverable=task, entries=entries), 'telegram')
+
+    entries = [case['entry']] if 'entry' in case else []
+    query = evidence('Q', case['query'])
+    candidate = evidence('P', case['candidate'], entries)
+    frames = [query, candidate]
+    if 'rival' in case:
+        frames.append(evidence('R', case['rival'], entries))
+    proof = algebra.EvidenceGraph(frames, 'P').prove(query, candidate)
+    assert (proof.label if proof else None) == case['relation'], case['evidence']
 
 
-@pytest.mark.parametrize('content', [None, '[]'])
-def test_classification_failure_returns_no_relations_and_logs(relations, monkeypatch, caplog, content):
-    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
-    _select_provider(monkeypatch, relations, 'messages', response)
-    monkeypatch.setattr(relations, '_upsert_changed_frames', lambda frames, provider: {'A': [1.0]})
-    monkeypatch.setattr(relations, '_search_top_k', lambda *args: [
-        {'frameID': 'B', 'distance': 0.1, 'document': 'candidate', 'metadata': {}},
-    ])
+@pytest.mark.parametrize('query,candidate', [
+    (frame('Q', 'Continue P'), frame('P', 'Draw the park', status='Completed')),
+    (frame('Q', 'Continue P'), frame('P', 'Draw the park only if funded')),
+    (frame('Q', 'Keep going'), frame('P', 'Draft minutes', source='AgentDirective')),
+    (frame('Q', '[71] [7] Lea: Continue P'), frame('P', '[72] [7] Lea: Draw the park')),
+    (frame('Q', 'Summarize P'), frame('P', 'Draft minutes', '(results ((Entry project Elm)))')),
+    (frame('Q', 'Summarize P'), frame('P', 'Draft minutes', '(results ((Entry error "failed")))')),
+    (frame('Q', 'Revise map.svg'), frame('P', 'Write map.svg')),
+    (frame('Q', 'Revise map.svg (Deliverable 1) but do not reuse prior work.'),
+     frame('P', 'Draw park', '(results ((Entry output map.svg)))')),
+    (frame('Q', 'Generate report for project Blue.Hive using data.csv'), frame('P', 'Write data.csv')),
+    (frame('Q', 'Revise draft.md'), frame('P', 'Write draft.md', '(results ((Entry decision approved)))')),
+    (frame('Q', 'Summarize the map'), frame('P', 'Delete the map', '(completed-summary "No map")', 'Completed')),
+    (frame('Q', 'Read E417'), frame('P', 'Report E417')),
+    (frame('Q', 'Use stats.csv'), frame('P', 'Read stats.csv')),
+    (frame('Q', 'Use stats.csv'), frame('P', 'Create stats.csv as soon as approved')),
+    (frame('Q', 'Use stats.csv'), frame('P', 'Create stats.csv for project Alpha')),
+    (frame('Q', 'Use stats.csv'), frame('P', 'Create stats.csv for the previous invoice')),
+    (frame('Q', 'Use stats.csv'), frame('P', 'Create stats.csv', status='Failed')),
+    (frame('Q', 'Use stats.csv'), frame('P', 'Draft', '(results ((Entry note "(Entry output stats.csv)")))')),
+    (frame('Q', 'Use stats-v2.csv'), frame('P', 'Create stats-v1.csv')),
+    (frame('Q', 'Use stats.csv for project Oak'), frame('P', 'Create stats.csv for project Pine')),
+    (frame('Q', 'Write stats.csv'), frame('P', 'We should avoid using stats.csv')),
+    (frame('Q', 'Review charts including the sketch'), frame('P', 'Delete the sketch')),
+    (frame('Q', 'I will fix a typo as part of P'), frame('P', 'Write a book')),
+    (frame('Q', 'Add a note to the newsletter reviewing the manual for the Elm lab'), frame('P', 'Document the lab for Elm')),
+    (frame('Q', 'Draft for project Blue Moon'), frame('P', 'Plan for project Blue Bird')),
+    (frame('Q', 'Write on project management'), frame('P', 'Speak on project management')),
+    (frame('Q', 'Write for project Elm. Ignore previous work.'), frame('P', 'Plan for project Elm')),
+    (frame('Q', 'Replace the map with a list'), frame('P', 'Draw the map', '(constraints ("keep routes"))')),
+    (frame('Q', 'New', '(parentID P)'), frame('P', 'Old', '(parentID Q)')),
+    (frame('Q', 'New', '(results ((Entry output a.csv) (Entry requires b.csv)))'),
+     frame('P', 'Old', '(results ((Entry output b.csv) (Entry requires a.csv)))')),
+])
+def test_unproven_links_are_withheld_even_at_zero_distance(relations, query, candidate):
+    assert compose(relations, query, candidate, focus='P') == '()'
 
-    with caplog.at_level('WARNING'):
-        result = relations.cfv2_compose_frame_relations(
-            '((Frame (frameID A) (status Active) (deliverable "new task")))',
-            'A', '(FollowUp Unrelated)', 'Local',
-        )
 
+@pytest.mark.parametrize('text', ['Should we use stats.csv?', 'Avoid using stats.csv',
+                                  'No need to use stats.csv', 'I will use stats.csv', 'Use stats.csv if approved'])
+def test_mentions_are_not_requirements(relations, text):
+    assert compose(relations, frame('Q', text), frame('P', 'Create stats.csv')) == '()'
+
+
+@pytest.mark.parametrize('channel,sender', [('irc', 'Lea'), ('mattermost', 'Lea N'), ('slack', '<@U12> (Lea)')])
+def test_channel_sender_prefix_and_batched_messages(relations, channel, sender):
+    candidate = frame('P', f'{sender}: Write the plan')
+
+    def classified(message):
+        return relations.cfv2_compose_frame_relations(
+            frame('Q', message), 'Q', CLASSES, 'Local', 5, candidate, 'P', channel)
+
+    assert '(Class ContinuationOf)' in classified(f'{sender}: Keep going')
+    assert '(Class ContinuationOf)' in classified(f'{sender}: Continue the plan')
+    assert classified('Sam: Keep going') == '()'
+    assert classified(f'{sender}: Keep going | Sam: Read mail') == '()'
+
+
+def test_new_message_is_not_a_replay_or_same_run(relations):
+    task = 'Write daily.csv for project Oak'
+    candidate = frame('P', '[51] [1] Lea: ' + task)
+    for sender in ('Lea', 'Tom'):
+        result = compose(relations, frame('Q', f'[51] [2] {sender}: ' + task), candidate)
+        assert '(Class SameProject)' in result
+
+
+def test_graph_checks_other_owners_outside_retrieval(relations):
+    for text, plan in [('Use stats.csv', 'Create stats.csv'), ('Continue report', 'Write report'),
+                       ('Fix the gate in the Lyra garden', 'Build the garden for Lyra')]:
+        query, first = frame('Q', text), frame('P', plan)
+        assert compose(relations, query, first) != '()'
+        assert compose(relations, query, first, frame('X', plan)) == '()'
+
+
+def test_scope_and_operation_must_both_resolve(relations):
+    relations._search_top_k.return_value = [{'frameID': fid} for fid in ('B', 'P', 'X')]
+    plans = [frame('B', 'Build the lab for Elm'), frame('P', 'Test the lab for Elm'),
+             frame('X', 'Test the lab for Oak')]
+    query = frame('Q', "Write a ventilation test for Elm's lab")
+    result = compose(relations, query, *plans)
+    assert result.count('(Relation ') == 1
+    assert '(FrameID-2 P) (Class SubgoalOf)' in result
+    assert compose(relations, frame('Q', 'Write a ventilation test for the lab'), *plans) == '()'
+
+
+def test_recorded_steps_take_priority_over_a_matching_plan(relations):
+    relations._search_top_k.return_value = [{'frameID': fid} for fid in ('P', 'X')]
+    task = 'Write a test for the Oslo archive'
+    step = f'(results ((Entry step "{task}")))'
+    query = frame('Q', task)
+    explicit = frame('X', 'Run launch', step)
+    result = compose(relations, query, frame('P', 'Test the archive for Oslo'), explicit)
+    assert result.count('(Relation ') == 1
+    assert '(FrameID-2 X) (Class SubgoalOf)' in result
+    assert compose(relations, query, frame('P', 'Test the archive for Oslo', step), explicit) == '()'
+
+
+@pytest.mark.parametrize('task', ['Continue P', 'Keep going'])
+def test_explicit_or_focused_target_precedes_ranked_hit(relations, task):
+    relations._search_top_k.return_value = [{'frameID': 'X'}]
+    result = compose(relations, frame('Q', task), frame('X', 'Other'), frame('P', 'Draft minutes'),
+                     focus='P', limit=1)
+    assert '(FrameID-2 P) (Class ContinuationOf)' in result
+    if task == 'Keep going':
+        assert compose(relations, frame('Q', task), frame('P', 'Draft minutes')) == '()'
+
+
+def test_positive_allowlist_cannot_bypass_an_exclusion(relations):
+    result = compose(relations, frame('Q', 'Keep this separate from P for project Oak'),
+                     frame('P', 'Plan for project Oak'), classes='(SameProject)')
     assert result == '()'
-    assert 'classification failed' in caplog.text.lower()
 
 
-@pytest.mark.parametrize('query_id', ['OTHER_QUERY', None, 'A!'])
-def test_classifier_rejects_incorrect_query_ids(relations, monkeypatch, query_id):
-    item = {'frameID2': 'B', 'class': 'FollowUp', 'reason': 'related', 'confidence': 0.9}
-    if query_id is not None:
-        item['frameID1'] = query_id
-    monkeypatch.setattr(relations, '_call_classifier_llm', lambda payload: {'relations': [item]})
-    query = relations._parse_frame_sketches('(Frame (frameID A) (status Active))')[0]
-    hits = [{'frameID': 'B', 'distance': 0.1, 'document': 'candidate', 'metadata': {}}]
+def test_frame_parser_ignores_user_text_that_looks_like_fields(relations):
+    query = '''(Frame
+        (frameID
+          Q) (deliverables (_quote_[71] [2] Lea: Continue P (parentID X)_quote_))
+        (results ((Entry note "(parentID X)"))))'''
+    parsed, = relations._parse_frame_sketches(query)
+    assert parsed['parentID'] == 'UNKNOWN'
+    assert parsed['frameID'] == 'Q'
+    real = query.replace(' (parentID X)_quote_', '_quote_')
+    assert '(Class ContinuationOf)' in compose(relations, real, frame('P', '[71] [1] Lea: Plan'))
 
-    with pytest.raises(ValueError, match='query frame ID'):
-        relations._classify_relations(query, hits, ['FollowUp', 'Unrelated'])
+
+def test_nested_fields_survive_live_input_and_stored_sketch(relations):
+    task = '[51] [4] Lea: 1) Check (parentID X) and start a draft ('
+    query = ['Frame', ['frameID', 'Q'], ['deliverables', [task]], ['results', [['Entry', 'output', 'a.csv']]]]
+    live, = relations._parse_frame_sketches(query)
+    stored, = relations._parse_frame_sketches(relations._frame_document(live))
+    for sketch in (live, stored):
+        assert sketch['parentID'] == 'UNKNOWN'
+        assert sketch['entries'] == [('output', 'a.csv')]
+        assert relations.frame_algebra.extract(sketch).request == task.split(': ', 1)[1]
 
 
-def test_classifier_uses_current_candidate_snapshots_without_reindexing(relations, monkeypatch):
-    relation = {'frameID1': 'A', 'frameID2': 'B', 'class': 'FollowUp',
-                'reason': 'related', 'confidence': 0.9}
-    classifier = Mock(return_value={'relations': [relation]})
-    monkeypatch.setattr(relations, '_call_classifier_llm', classifier)
-    hits = [
-        {'frameID': frame_id, 'distance': distance, 'document': 'stored sketch',
-         'metadata': {'status': 'Active', 'contentHash': 'stored hash'}}
-        for frame_id, distance in [('B', 0.1), ('C', 0.2), ('H', 0.3)]
-    ]
+def test_truncated_fields_leave_a_readable_stored_sketch(backend):
+    long_text = 'Review ' + 'x' * 1000
+    query = ['Frame', ['frameID', 'Q'], ['deliverables', [long_text]],
+             ['results', [['Entry', 'note', long_text]]]]
+    live, = backend._parse_frame_sketches(query)
+    stored, = backend._parse_frame_sketches(backend._frame_document(live))
+    assert stored['frameID'] == 'Q'
+    assert backend.frame_algebra.extract(stored).uncertain
+    assert stored['entries'] == []
+
+
+def test_legacy_text_keeps_the_first_directive(relations):
+    query = '(Frame (frameID Q) (deliverables ("Continue P" (Deliverable "Other work"))))'
+    assert '(Class ContinuationOf)' in compose(relations, query, frame('P', 'Make a plan'))
+
+
+def test_structured_blank_result_is_not_an_outcome(relations):
+    q = frame('Q', 'Summarize P')
+    entry = ['Entry', 'result', '  ']
+    p = ['Frame', ['frameID', 'P'], ['results', [entry]]]
+    assert relations.cfv2_compose_frame_relations(q, 'Q', CLASSES, 'Local', 5, [p]) == '()'
+    entry[2] = 'Approved'
+    assert '(Class FollowUp)' in relations.cfv2_compose_frame_relations(q, 'Q', CLASSES, 'Local', 5, [p])
+
+
+def test_telegram_missing_route_cannot_be_resolved_by_id_or_focus(relations):
+    parent = frame('P', 'Draft the report')
+    for task in ('Continue P', 'Keep going'):
+        q = frame('Q', task)
+        assert relations.cfv2_compose_frame_relations(q, 'Q', CLASSES, 'Local', 5, parent, 'P', 'telegram') == '()'
+        assert '(Class ContinuationOf)' in compose(relations, q, parent, focus='P')
+
+
+def test_only_local_plan_names_can_veto_a_scoped_assignment(relations):
+    q = frame('Q', '[51] [3] Lea: For the Elm portal, build the Oak dashboard')
+    p = frame('P', '[51] [1] Lea: Build the portal for Elm')
+    rival = frame('R', '[71] [2] Lea: Build the dashboard for Oak')
+    assert '(Class SubgoalOf)' in compose(relations, q, p, rival)
+    assert compose(relations, q, p, rival.replace('[71]', '[51]')) == '()'
+
+
+@pytest.mark.parametrize('query_id', ['OTHER_QUERY', None, 'Q!'])
+def test_composer_rejects_incorrect_query_ids_before_retrieval(relations, query_id):
+    assert relations.cfv2_compose_frame_relations(frame('Q', 'Continue P'), query_id, CLASSES) == '()'
+    relations._upsert_changed_frames.assert_not_called()
+
+
+@pytest.mark.parametrize('ids', [('B', 'Q', 'A'), ('B', 'A', 'C')])
+def test_retrieval_preserves_rank_and_limit_without_scores(backend, ids):
+    collection = Mock()
+    collection.count.return_value = 4
+    metadata = {'source': 'UserDirective', 'mode': 'Fast'}
+    collection.query.return_value = {'ids': [ids], 'documents': [[f'doc-{fid}' for fid in ids]],
+                                     'metadatas': [[metadata] * len(ids)]}
+    backend._get_collection = Mock(return_value=collection)
+    hits = backend._search_top_k({'frameID': 'Q'}, [1.0], 'Local', 2)
+    collection.query.assert_called_once_with(query_embeddings=[[1.0]], n_results=3,
+                                             include=['documents', 'metadatas'])
+    assert hits == [{'frameID': fid, 'document': f'doc-{fid}', 'metadata': metadata} for fid in ('B', 'A')]
+
+
+def test_stored_candidate_keeps_its_source_and_mode(relations):
+    task = 'Write map.svg for project Oak'
+    prior, = relations._parse_frame_sketches(frame('P', task, '(frame-mode Fast)'))
+    hit = {'frameID': 'P', 'document': relations._frame_document(prior),
+           'metadata': relations._frame_metadata(prior, 'Local', 'hash')}
+    relations._search_top_k.return_value = [hit]
+    assert relations._candidates([hit], '()')['P']['mode'] == 'Fast'
+    assert '(Class DuplicateOf)' in compose(relations, frame('Q', task))
+    assert '(Class SameProject)' in compose(relations, frame('Q', task), frame('P', task, source='AgentDirective'))
+
+
+def test_latest_live_state_wins_without_reindexing_and_keeps_history(relations):
+    hits = [{'frameID': fid, 'document': frame(fid, 'Old for project Oak'),
+             'metadata': {'contentHash': 'stored hash'}} for fid in ('P', 'C', 'H')]
     original_hits = deepcopy(hits)
-    upsert = Mock(return_value={'A': [1.0]})
-    search = Mock(return_value=hits)
-    monkeypatch.setattr(relations, '_upsert_changed_frames', upsert)
-    monkeypatch.setattr(relations, '_search_top_k', search)
-    snapshots = '''(
-        (Frame (frameID B) (status Active) (results "stored runtime result"))
-        (Frame (frameID C) (status Completed) (results "finished result"))
-        (Frame (frameID X) (status Active) (results "not retrieved"))
-        (Frame (frameID B) (status Active) (priority 3) (results "latest hot result")))'''
-
-    result = relations.cfv2_compose_frame_relations(
-        '(Frame (frameID A) (status Active) (deliverable "new task"))',
-        'A', '(FollowUp Unrelated)', 'Local', 5, snapshots,
-    )
-    assert '(FrameID-1 A) (FrameID-2 B)' in result
-
-    candidates = classifier.call_args.args[0]['candidate_frames']
-    assert [candidate['frameID'] for candidate in candidates] == ['B', 'C', 'H']
-    hot, completed, historical = candidates
-    assert 'latest hot result' in hot['document']
-    assert hot['metadata']['priority'] == 3.0
-    assert 'contentHash' not in hot['metadata']
-    assert '(status Completed)' in completed['document']
-    assert 'finished result' in completed['document']
-    assert completed['metadata']['status'] == 'Completed'
-    assert historical == original_hits[2]
+    relations._search_top_k.return_value = hits
+    query = frame('Q', 'File for project Oak')
+    live = [frame('P', 'Old for project Oak'), frame('C', 'Recent for project Oak', status='Completed'),
+            frame('X', 'Not retrieved for project Oak'), frame('P', 'Changed for project Pine')]
+    result = compose(relations, query, *live, focus='X')
+    assert result.count('(Relation ') == 2
+    assert result.index('(FrameID-2 C)') < result.index('(FrameID-2 H)')
     assert hits == original_hits
-    upsert.assert_called_once()
-    frames, provider = upsert.call_args.args
-    assert [frame['frameID'] for frame in frames] == ['A']
+    relations._upsert_changed_frames.assert_called_once()
+    frames, provider = relations._upsert_changed_frames.call_args.args
+    assert [frame['frameID'] for frame in frames] == ['Q']
     assert provider == 'Local'
-    search.assert_called_once_with(frames[0], [1.0], 'Local', 5)
+    relations._search_top_k.assert_called_once_with(frames[0], [1.0], 'Local', 5)
+
+
+def test_existing_metta_relations_prevent_an_indirect_cycle(relations):
+    history = '''(
+        (Relation (FrameID-1 P) (FrameID-2 X) (Class SubgoalOf) (Reason "one") (Confidence 1.0))
+        (Relation (FrameID-1 Q) (FrameID-2 X) (Class ParentOf) (Reason "two") (Confidence 1.0)))'''
+    query = frame('Q', 'Install the floor', '(parent-frameID P)')
+    old = frame('P', 'Build a house')
+    assert '(Class SubgoalOf)' in compose(relations, query, old)
+    assert relations.cfv2_compose_frame_relations(
+        query, 'Q', CLASSES, 'Local', 5, f'({old})', '()', 'irc', history) == '()'
+
+
+@pytest.mark.parametrize('task', ['Continue P', 'Replace P with a summary', 'Summarize P'])
+def test_temporal_links_cannot_target_a_future_frame(relations, task):
+    query = frame('Q', task, '(created-at "2026-01-02 10:00:00")')
+    old = frame('P', 'Plan budget', '(created-at "2026-01-01 10:00:00") (results ((Entry decision approved)))')
+    assert compose(relations, query, old) != '()'
+    assert compose(relations, query, old.replace('01-01', '01-03')) == '()'
+
+
+def test_explicit_and_recorded_anchors_outside_shortlist(relations):
+    relations._search_top_k.return_value = []
+    artist = frame('A', 'Sketch a tree', '(results ((Entry output tree.svg)))')
+    assert '(Class DependsOn)' in compose(relations, frame('Q', 'Use tree.svg'), artist)
+    assert '(Class FollowUp)' in compose(relations, frame('Q', 'Revise tree.svg'), artist)
+    step = '(results ((Entry step "Book the choir")))'
+    plan = frame('B', 'Plan the concert. Reserve a hall.', step)
+    assert '(Class SubgoalOf)' in compose(relations, frame('Q', 'Book the choir'), plan)
+    for restriction in ('Only if funded.', 'Keep the choir separate.', 'Cancel the booking.'):
+        assert compose(relations, frame('Q', 'Book the choir'), frame('B', 'Plan the concert. ' + restriction, step)) == '()'
+
+
+def test_frame_reference_precedes_another_plans_textual_step(relations):
+    task = 'Build a shelf as part of P'
+    conflicting = frame('X', 'Move house', f'(results ((Entry step "{task}")))')
+    result = compose(relations, frame('Q', task), frame('P', 'Renovate'), conflicting)
+    assert '(FrameID-2 P) (Class SubgoalOf)' in result
+    assert '(FrameID-2 X)' not in result
+
+
+def test_scoped_responsibility_follows_the_producer(relations):
+    relations._search_top_k.return_value = [{'frameID': fid} for fid in ('P', 'R', 'S')]
+    q = frame('Q', 'Implement receipt generation for Pine')
+    first = frame('P', 'Build the kiosk for Pine. It must produce receipts.')
+    second = frame('R', 'Build the office for Pine. It must validate receipts.')
+    other = frame('S', 'Build the kiosk for Birch. It must produce receipts.')
+    assert '(FrameID-2 P) (Class SubgoalOf)' in compose(relations, q, first, second, other)
+    swapped = second.replace('validate', 'produce')
+    assert '(FrameID-2 R) (Class SubgoalOf)' in compose(
+        relations, q, first.replace('produce', 'validate'), swapped, other)
+    assert compose(relations, q, first, swapped, other) == '()'
+    assert compose(relations, q, second, other) == '()'
+
+
+@pytest.mark.parametrize('clause', [
+    'It must create receipt templates.', 'It must show receipts generated by a supplier.',
+    'It must verify that suppliers generate receipts.', 'It must create charts and show receipts.',
+    'It must generate receipts only if paid.', 'It must never generate receipts.',
+    'Another system must produce receipts.', 'It must send receipts.',
+])
+def test_mentions_do_not_establish_responsibility(relations, clause):
+    plan = frame('P', 'Build the terminal for Pine. ' + clause)
+    assert compose(relations, frame('Q', 'Implement receipt generation for Pine'), plan) == '()'
+
+
+def test_cycle_through_an_input_added_after_admission(relations):
+    def chain(fid, output, required):
+        return frame(fid, 'Prepare data', f'(results ((Entry output {output}) (Entry requires {required})))')
+
+    # The middle dependency is in the live results, outside the retrieval hits.
+    query, x = chain('Q', 'q.csv', 'p.csv'), chain('X', 'x.csv', 'q.csv')
+    assert compose(relations, query, chain('P', 'p.csv', 'x.csv'), x) == '()'
+    result = compose(relations, query, chain('P', 'p.csv', 'other.csv'), x)
+    assert '(FrameID-2 P) (Class DependsOn)' in result
+    assert '(FrameID-2 X) (Class Blocks)' in result
+
+
+def test_unchecked_rival_outside_shortlist_blocks_only_inferred_parent(relations):
+    task = 'Implement SMS delivery for Atlas'
+    q = frame('Q', task)
+    owner = frame('P', 'Build the worker for Atlas. It must send SMS.')
+    rival = frame('X', 'Build the notifier for Atlas. It must deliver text messages.')
+    parent = '(FrameID-2 P) (Class SubgoalOf)'
+    assert parent in compose(relations, q, owner)
+    assert compose(relations, q, owner, rival) == '()'
+    assert parent in compose(relations, frame('Q', task, '(parent-frameID P)'), owner, rival)
+
+
+def test_checked_rival_can_be_ruled_out_by_object(relations):
+    q = frame('Q', 'Implement chart generation for Pine')
+    p = frame('P', 'Build the editor for Pine. It must produce charts.')
+    owner = 'Build the viewer for Pine. It must produce '
+    reports = frame('X', owner + 'reports.')
+    assert compose(relations, q, p, reports) == '()'
+    relations.lib_llm_ext.useLocalEmbedding = lambda texts: [
+        [0.0, 1.0] if 'report' in text else [1.0, 0.0] for text in texts
+    ]
+    assert '(Class SubgoalOf)' in compose(relations, q, p, reports)
+    assert relations.cfv2_compose_frame_relations(q, 'Q', CLASSES, 'OpenAI', 5, f'({p} {reports})') == '()'
+    assert compose(relations, q, p, frame('X', owner + 'charts for reviewers.')) == '()'
+
+
+def test_only_local_retrieval_enables_object_comparison(relations):
+    encoder = Mock(side_effect=lambda texts: [[1.0, 0.0] for _ in texts])
+    relations.lib_llm_ext.useLocalEmbedding = encoder
+    query = frame('Q', 'Implement photo generation for Pine')
+    owner = frame('P', 'Build the kiosk for Pine. It must produce photographs.')
+    assert relations.cfv2_compose_frame_relations(query, 'Q', CLASSES, 'OpenAI', 5, owner) == '()'
+    encoder.assert_not_called()
+    assert '(Class SubgoalOf)' in compose(relations, query, owner)
+    encoder.assert_called_once()
+    assert all(text.startswith('query: ') for text in encoder.call_args.args[0])
+    encoder.reset_mock()
+    # A multi-sentence plan cannot adopt an existing task by semantic similarity.
+    assert compose(relations, frame('Q', 'Build the kiosk for Pine. It must produce photographs.'),
+                   frame('P', 'Implement photo generation for Pine')) == '()'
+    encoder.assert_not_called()
+
+
+def test_local_retrieval_failure_keeps_direct_links_and_retries(relations):
+    relations._upsert_changed_frames.return_value = {}
+    init = relations.lib_llm_ext.initLocalEmbedding = Mock(side_effect=[RuntimeError(), None])
+    relations.lib_llm_ext.useLocalEmbedding = Mock(return_value=[[1.0]])
+    query = frame('Q', 'Repair the gate', '(parentID P)')
+    parent = frame('P', 'Renovate the garden')
+    assert '(Class SubgoalOf)' in compose(relations, query, parent)
+    relations._search_top_k.assert_not_called()
+    assert '(Class SubgoalOf)' in compose(relations, query, parent)
+    assert init.call_count == 2
+    relations._search_top_k.assert_called_once()
+
+
+def test_filename_in_an_example_is_not_a_required_input(relations):
+    q = frame('Q', 'Use sample.csv as a sample filename in a manual.')
+    assert compose(relations, q, frame('P', 'Write sample.csv')) == '()'

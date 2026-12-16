@@ -1,5 +1,8 @@
+import json
 import os
+from pathlib import Path
 import sys
+from unittest.mock import patch
 
 import providers
 
@@ -24,6 +27,52 @@ def block_frame_backend_import():
 
 def unblock_frame_backend_import():
     sys.modules.pop('frame_relation', None)
+
+
+def offline_frame_search(candidate=None):
+    """Run the real composer against the live session without an embedding service."""
+    import frame_relation
+    stub = patch.multiple(
+        frame_relation,
+        _upsert_changed_frames=lambda frames, provider: {f['frameID']: [1.0] for f in frames},
+        _search_top_k=lambda *args: [{'frameID': candidate}] if candidate else [],
+    )
+    stub.start()
+    return stub
+
+
+def composition_cases():
+    path = Path(__file__).parents[1] / 'res/frame_composition_eval.json'
+    return [[c['id'], c['candidate'], c.get('rival', []), c.get('entry', []), c['query'],
+             c['relation'] or 'Unknown', c['prompt']] for c in json.loads(path.read_text(encoding='utf-8'))]
+
+
+def composition_outcome(candidate, rival, query, focus, active, edges, prompt, relation, level):
+    """Compare actual admission and projection to the labeled case, including extra links."""
+    frames = [dict(f[1:]) for f in active if f]
+    ids = [f['frameID'] for f in frames]
+    expected = [candidate, query] + ([rival] if rival else [])
+    if focus != candidate or len(set(ids)) != len(expected) or sorted(ids) != sorted(expected):
+        return 'Admission changed focus or reused a frame'
+    if any(f['parent-frameID'] or f['status'] != 'Active' for f in frames):
+        return 'Admission changed hierarchy or status'
+    links = [dict(edge[1:]) for edge in edges]
+    actual = [(e['FrameID-1'], e['Class'], e['FrameID-2']) for e in links]
+    wanted = [] if relation in ('Unknown', 'Unrelated') else [(query, relation, candidate)]
+    if actual != wanted:
+        return f'Expected {wanted}, got {actual}'
+    if level == 'Excluded':
+        return not prompt
+    if len(prompt) != 1 or prompt[0][1] != ['relations', [relation]]:
+        return 'Incorrect related frames in prompt'
+    content = dict(prompt[0][2][1:])
+    return (content['frameID'] == candidate and content['context-level'] == level
+            and bool(content['history-summary']) == (relation != 'Supersedes'))
+
+
+def telegram_message(chat_id, message_id, text):
+    """Return the same bare Python string as the Telegram receiver."""
+    return f'[{chat_id}] [{message_id}] {text}'
 
 
 def result_call(tools):
