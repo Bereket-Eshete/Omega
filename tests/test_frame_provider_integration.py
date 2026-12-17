@@ -59,9 +59,15 @@ def compose(relations, query, *snapshots, focus='()', classes=CLASSES, limit=5):
     (frame('Q', 'Use brief.md'), frame('P', 'Write brief.md from data.csv'), 'DependsOn'),
     (frame('Q', 'Book the choir'), frame('P', 'Plan concert', '(results ((Entry step "Book the choir.")))'), 'SubgoalOf'),
     (frame('Q', 'Write data.csv'), frame('P', 'Write brief', '(results ((Entry requires data.csv)))'), 'Blocks'),
+    (frame('Q', 'Write schema.sql for project Nimbus'),
+     frame('P', 'Build the login service for project Nimbus from schema.sql'), 'Blocks'),
+    (frame('Q', 'Write schema.sql parsing tests for project Nimbus'),
+     frame('P', 'Build the login service for project Nimbus from schema.sql'), 'SameProject'),
     (frame('Q', 'Replace P with a bus'), frame('P', 'Reserve a taxi'), 'Supersedes'),
     (frame('Q', 'Budget for project Elm'), frame('P', 'Buy paint', '(results ((Entry project Elm)))'), 'SameProject'),
     (frame('Q', 'Investigate incident I-32'), frame('P', 'Replay incident I-32'), 'SameFailureCluster'),
+    (frame('Q', 'Investigate incident I-32 in production'),
+     frame('P', 'Export staging data', '(results ((Entry incident I-32)))', 'Completed'), 'SameFailureCluster'),
     (frame('Q', 'Check incident A-123.1'), frame('P', 'Replay incident A-123.1'), 'SameFailureCluster'),
     (frame('Q', 'Review for project Blue.Hive'), frame('P', 'Plan for project Blue.Hive'), 'SameProject'),
     (frame('Q', 'Do not use P for project Oak'), frame('P', 'Draw for project Oak'), 'RelatedButSeparate'),
@@ -107,9 +113,12 @@ def test_composition_evidence(backend, case):
     (frame('Q', 'Revise map.svg (Deliverable 1) but do not reuse prior work.'),
      frame('P', 'Draw park', '(results ((Entry output map.svg)))')),
     (frame('Q', 'Generate report for project Blue.Hive using data.csv'), frame('P', 'Write data.csv')),
+    (frame('Q', 'Write schema.sql'), frame('P', 'Build the login service for project Nimbus from schema.sql')),
     (frame('Q', 'Revise draft.md'), frame('P', 'Write draft.md', '(results ((Entry decision approved)))')),
     (frame('Q', 'Summarize the map'), frame('P', 'Delete the map', '(completed-summary "No map")', 'Completed')),
     (frame('Q', 'Read E417'), frame('P', 'Report E417')),
+    (frame('Q', 'The production reader failed with ERR_902'),
+     frame('P', 'Export staging data', '(results ((Entry note "The reader failed with ERR_902.")))', 'Completed')),
     (frame('Q', 'Use stats.csv'), frame('P', 'Read stats.csv')),
     (frame('Q', 'Use stats.csv'), frame('P', 'Create stats.csv as soon as approved')),
     (frame('Q', 'Use stats.csv'), frame('P', 'Create stats.csv for project Alpha')),
@@ -160,6 +169,69 @@ def test_new_message_is_not_a_replay_or_same_run(relations):
     for sender in ('Lea', 'Tom'):
         result = compose(relations, frame('Q', f'[51] [2] {sender}: ' + task), candidate)
         assert '(Class SameProject)' in result
+
+
+def test_completed_export_needs_replay_evidence(relations):
+    task = 'Export the staging sign-in attempts for project Nimbus.'
+    prior = frame('P', task, '(results ((Entry note "The audit is in access.ndjson.")))', 'Completed')
+    assert '(Class SameProject)' in compose(relations, frame('Q', task), prior)
+    assert '(Class DuplicateOf)' in compose(relations, frame('Q', 'Duplicate of P'), prior)
+
+    routed = '[51] [7] Lea: ' + task
+    query, prior = frame('Q', routed), frame('P', routed, status='Completed')
+    relations._search_top_k.return_value = []
+    assert '(Class DuplicateOf)' in compose(relations, query, prior)
+    assert compose(relations, frame('Q', routed.replace('[7]', '[8]')), prior) == '()'
+    relations._search_top_k.return_value = [{'frameID': 'P'}]
+    assert '(Class SameProject)' in compose(relations, query, prior, frame('X', routed))
+
+
+@pytest.mark.parametrize('message,edit,source,channel', [
+    ('7', 'Please ', 'UserDirective', 'telegram'),
+    ('7', '', 'AgentDirective', 'telegram'),
+    ('7', '', 'UserDirective', 'wschat'),
+    ('0', '', 'UserDirective', 'telegram'),
+    ('', '', 'UserDirective', 'telegram'),
+])
+def test_route_alone_cannot_prove_replay(relations, message, edit, source, channel):
+    route = f'[51] [{message}] Lea: '
+    task = 'Write daily.csv for project Oak'
+    query = frame('Q', route + edit + task)
+    prior = frame('P', route + task, source=source)
+    result = relations.cfv2_compose_frame_relations(query, 'Q', CLASSES, 'Local', 5, prior, '()', channel)
+    assert '(Class SameProject)' in result
+
+
+@pytest.mark.parametrize('entry', ['requires raw.csv', 'output daily.csv', 'incident I-32'])
+def test_identical_output_plans_can_describe_different_runs(relations, entry):
+    task = 'Write daily.csv for project Oak'
+    prior = frame('P', task, f'(results ((Entry {entry})))')
+    assert '(Class SameProject)' in compose(relations, frame('Q', task), prior)
+
+
+def test_duplicate_work_needs_one_open_plan_and_a_known_source(relations):
+    task = 'Write daily.csv for project Oak'
+    query = frame('Q', task)
+    for status in ('Completed', 'Failed'):
+        assert '(Class SameProject)' in compose(relations, query, frame('P', task, status=status))
+    assert '(Class SameProject)' in compose(relations, query, frame('P', task), frame('X', task))
+    assert '(Class SameProject)' in compose(relations, frame('Q', task, source='UNKNOWN'),
+                                           frame('P', task, source='UNKNOWN'))
+
+
+@pytest.mark.parametrize('task,entry,label', [
+    ('Summarize those reviews', 'result reviews', 'FollowUp'),
+    ('Use reviews.csv', 'output reviews.csv', 'DependsOn'),
+])
+def test_conflicting_project_claims_cannot_hide_a_rival_producer(relations, task, entry, label):
+    relations._search_top_k.return_value = []
+    query = frame('Q', 'For project Oak, ' + task)
+    producer = frame('P', 'Export reviews for project Oak', f'(results ((Entry {entry})))')
+    rival = frame('R', 'Collect feedback for project Oak', f'(results ((Entry {entry}) (Entry project Elm)))')
+    assert compose(relations, query, producer, rival) == '()'
+    assert compose(relations, query, rival) == '()'
+    unrelated = frame('R', 'Collect feedback for project Pine', f'(results ((Entry {entry}) (Entry project Elm)))')
+    assert f'(Class {label})' in compose(relations, query, producer, unrelated)
 
 
 def test_graph_checks_other_owners_outside_retrieval(relations):
@@ -352,6 +424,59 @@ def test_explicit_and_recorded_anchors_outside_shortlist(relations):
     assert '(Class SubgoalOf)' in compose(relations, frame('Q', 'Book the choir'), plan)
     for restriction in ('Only if funded.', 'Keep the choir separate.', 'Cancel the booking.'):
         assert compose(relations, frame('Q', 'Book the choir'), frame('B', 'Plan the concert. ' + restriction, step)) == '()'
+
+
+@pytest.mark.parametrize('task', [
+    'Group those staging sign-in attempts by day as well.',
+    'Sort these staging sign-in attempts by time.',
+    'Summarize those staging sign-in attempts.',
+])
+def test_follow_up_resolves_a_unique_recorded_result(relations, task):
+    query = frame('Q', task)
+    result = '(results ((Entry result "staging sign-in attempts")))'
+    export = frame('P', 'Export the audit', result, 'Completed')
+    relations._search_top_k.return_value = []
+    assert '(FrameID-2 P) (Class FollowUp)' in compose(relations, query, export)
+    rival = frame('R', 'Collect login events', result)
+    relations._search_top_k.return_value = [{'frameID': 'P'}]
+    assert compose(relations, query, export, rival) == '()'
+    assert compose(relations, query, export, frame('R', 'Review those staging sign-in attempts')) == '()'
+    assert compose(relations, query, frame('P', 'Export the audit', result, 'Failed')) == '()'
+
+
+@pytest.mark.parametrize('entry', [
+    'note "The audit is in access.ndjson."', 'output deletion-receipt.json',
+    'decision rejected', 'result "Counted 31 attempts"', 'result "production sign-in attempts"',
+])
+def test_follow_up_cannot_bind_an_unrelated_outcome_by_title(relations, entry):
+    old = frame('P', 'Delete the staging sign-in attempts', f'(results ((Entry {entry})))', 'Completed')
+    for task in ('Summarize those staging sign-in attempts', 'Group those staging sign-in attempts by day'):
+        assert compose(relations, frame('Q', task), old) == '()'
+
+
+@pytest.mark.parametrize('name', [
+    'access.ndjson', 'Frame-20261215T090000544446Z', 'P', 'UNKNOWN', 'NONE', '42', '---',
+])
+def test_follow_up_requires_a_descriptive_result_name(relations, name):
+    producer = frame('P', 'Export the audit', f'(results ((Entry result "{name}.")))')
+    assert compose(relations, frame('Q', f'Summarize those {name}'), producer) == '()'
+
+
+def test_named_result_does_not_replace_ordinary_title_or_file_references(relations):
+    prior = frame('P', 'Draw a map', '(results ((Entry output map.svg)))')
+    assert '(Class FollowUp)' in compose(relations, frame('Q', 'Revise the map'), prior)
+    assert '(Class FollowUp)' in compose(relations, frame('Q', 'Revise map.svg'), prior)
+    assert compose(relations, frame('Q', 'Revise those maps'), prior) == '()'
+
+
+def test_named_result_preserves_scope_and_source_qualifiers(relations):
+    prior = frame('P', 'Collect reviews for project Ash', '(results ((Entry result reviews)))')
+    task = 'Translate these reviews into French'
+    assert '(Class FollowUp)' in compose(relations, frame('Q', 'For project Ash, ' + task), prior)
+    assert compose(relations, frame('Q', task), prior) == '()'
+    assert compose(relations, frame('Q', 'For project Elm, ' + task), prior) == '()'
+    other = frame('Q', 'For project Ash, ' + task + ' from another source')
+    assert '(Class FollowUp)' not in compose(relations, other, prior)
 
 
 def test_frame_reference_precedes_another_plans_textual_step(relations):

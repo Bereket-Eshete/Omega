@@ -20,13 +20,16 @@ _UNCERTAIN = re.compile(
     r"separate|apart|isolated)\b|[?;]| \| |<truncated>", re.I
 )
 # A cue can describe intent, but cannot by itself identify the other frame.
+_EXTEND = r"(?:summarize|translate|revise|extend|explain)"
 _ACTIONS = (
     ("separate", r"(?:keep .*?separate from|do not (?:reuse|use)|don't (?:reuse|use)) (.+)"),
     ("disjoint", r"(?:this (?:task )?is )?unrelated to (.+)"),
     ("replace", r"(?:replace|supersede) (.+?) with .+"),
     ("repeat", r"(?:duplicate of|same task as) (.+)"),
     ("resume", r"(?:continue|resume|pick up)(?: work on)?(?: (.+))?|keep going"),
-    ("extend", r"(?:summarize|translate|revise|extend|explain) (.+?)(?: into .+)?"),
+    ("transform", rf"{_EXTEND} (?:these|those) (.+?)(?: into [\w-]+)?"),
+    ("transform", r"(?:group|sort) (?:these|those) (.+) by [\w-]+(?: as well)?"),
+    ("extend", rf"{_EXTEND} (.+?)(?: into .+)?"),
     ("extend", r"add .+? to (.+)"),
     ("need", r"(?:use|requires?|depends? on|rely on) (.+?)(?: to .+| as (?:an )?input)?"),
     ("need", r"(?:the|a|an) [\w -]+ requires (\S+) as input"),
@@ -37,6 +40,16 @@ _ACTIONS = (
 
 def name(text: str) -> str:
     return re.sub(r"^(?:the|a|an|that|this) ", "", text.strip().casefold())
+
+
+def result_name(text: str) -> str:
+    """Only descriptive names can identify results. Preserve separate file and ID lookups."""
+    key = re.sub(r"^(?:these|those) ", "", name(text.rstrip(".!")))
+    if len(key) < 2 or not any(ch.isalpha() for ch in key):
+        return ""
+    if key in {"unknown", "none"} or key.startswith("frame-"):
+        return ""
+    return key if re.fullmatch(r"[\w-]+(?: [\w-]+)*", key) else ""
 
 
 def _request(raw: str) -> str:
@@ -52,9 +65,13 @@ def _request(raw: str) -> str:
 
 def _action(text: str) -> tuple[str, str]:
     for action, pattern in _ACTIONS:
-        match = re.fullmatch(pattern, text, re.I)
+        # A final isolation instruction can veto access even after a task description.
+        clause = text.rpartition(". ")[2] if action == "separate" else text
+        match = re.fullmatch(pattern, clause, re.I)
         if match:
             target = match[1] or ""
+            if action == "transform":
+                return action, result_name(target)
             return action, re.sub(r"^(?:the )?(?:results?|output) (?:of|from) ", "", target, flags=re.I)
     return "", ""
 
@@ -193,18 +210,20 @@ class Evidence:
     parent: str
     source: str
     chat: str
-    message: str
+    replay_key: str
     sender: str
     request: str
+    body: str  # Request without the project qualifier, used to identify the action.
     title: str
     action: str
     target: str
-    project: str
+    project_claims: frozenset[str]
     incident: str
     steps: frozenset[str]
     outputs: frozenset[str]
     provides: frozenset[str]
     requires: frozenset[str]
+    result_names: frozenset[str]
     has_outcome: bool
     has_summary: bool
     constraints: str
@@ -213,14 +232,24 @@ class Evidence:
     requested: Work | None
     declared: Work | None
 
+    @property
+    def project(self) -> str:
+        return next(iter(self.project_claims)) if len(self.project_claims) == 1 else ""
+
 
 def extract(frame: dict, channel: str = "") -> Evidence:
     """Normalize explicit fields and bounded request cues without consulting other frames."""
     text = re.sub(rf"`({FILE})`", r"\1", _request(frame["deliverable"]))
     route = _ROUTE.match(text)
     chat, message, sender = route.groups() if route else ("", "", "")
+    replay_key = ""
     if route:
         text = text[route.end():]
+        # Telegram edits reuse the ID. Keep the full stored route and directive
+        # so task normalization cannot turn an edit into a replay.
+        if (channel in {"", "UNKNOWN", "telegram"} and frame.get("source") == "UserDirective"
+                and chat.lstrip("-0") and message.lstrip("0") and text):
+            replay_key = frame["deliverable"]
     elif channel in {"irc", "mattermost", "slack"} and frame.get("source") == "UserDirective":
         sender, sep, body = text.partition(": ")
         if sep:
@@ -266,11 +295,12 @@ def extract(frame: dict, channel: str = "") -> Evidence:
     return Evidence(
         id=frame["frameID"], status=frame["status"], created=frame.get("created", ""),
         parent=frame["parentID"],
-        source=frame.get("source", ""), chat=chat, message=message, sender=sender,
-        request=text, title=name(title.partition(" ")[2]), action=action, target=target,
-        project=single("project"), incident=single("incident"),
+        source=frame.get("source", ""), chat=chat, replay_key=replay_key, sender=sender,
+        request=text, body=body, title=name(title.partition(" ")[2]), action=action, target=target,
+        project_claims=frozenset(facts["project"]), incident=single("incident"),
         steps=frozenset(s.rstrip(".!") for s in facts["step"]), has_summary=bool(frame.get("summary")),
         outputs=outputs, provides=frozenset(facts["output"]), requires=frozenset(facts["requires"]),
+        result_names=frozenset(filter(None, map(result_name, facts["result"]))),
         has_outcome=bool(outputs or facts["result"] or facts["decision"]),
         constraints=frame.get("constraints", ""), uncertain=uncertain,
         multipart=multipart, requested=requested_work(text) if not multipart else None,

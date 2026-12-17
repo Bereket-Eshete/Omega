@@ -61,6 +61,31 @@ def test_hierarchy_and_dependencies_use_separate_graphs(compose):
     assert set(result) == {('Q', 'SubgoalOf', 'P'), ('Q', 'DependsOn', 'D')}
 
 
+def test_missing_project_cannot_break_a_tie_between_file_producers(compose):
+    task = 'A histogram of sign-in failures requires access.ndjson as input.'
+    query = frame('Q', task)
+    output = {'status': 'Completed', 'entries': [('output', 'access.ndjson')]}
+    export = frame('P', 'Export sign-in attempts for project Nimbus') | output
+    other = frame('R', 'Export sign-in attempts') | output
+    assert compose(query, export) == []
+    assert compose(query, other) == [('Q', 'DependsOn', 'R')]
+    assert compose(query, other, export, retrieved={'R'}) == []
+    assert compose(other, query, export, retrieved={'Q'}) == []
+    scoped = frame('Q', 'For project Nimbus, ' + task)
+    assert compose(scoped, other, export, retrieved=set()) == [('Q', 'DependsOn', 'P')]
+    assert compose(export, scoped, other, retrieved=set()) == [('P', 'Blocks', 'Q')]
+
+
+def test_ambiguous_output_cannot_select_a_parent_by_elimination(compose):
+    output = {'entries': [('output', 'layout.html')]}
+    builder = frame('B', 'Build the dashboard') | output
+    tester = frame('T', 'Test the dashboard for project Elm') | output
+    child = frame('Q', 'Implement the sidebar as part of layout.html')
+    assert compose(child, builder, tester, retrieved={'B'}) == []
+    plan = frame('P', 'Plan a portal including Q')
+    assert compose(child, builder, tester, plan, retrieved={'P'}) == []
+
+
 def test_only_live_neighbors_bypass_retrieval(compose):
     project = {'entries': [('project', 'Oak')]}
     query = frame('Q', parent='P', needs='D') | project
@@ -141,6 +166,32 @@ def test_direct_and_qualified_titles_compete_for_the_same_operation(compose):
     assert compose(child, plan, frame('B', 'Test the Elm portal')) == [('Q', 'SubgoalOf', 'A')]
 
 
+@pytest.mark.parametrize('task', [
+    'For project Nimbus, implement session expiry as part of the authentication system.',
+    'Implement session expiry as part of the authentication system for project Nimbus.',
+    'For project Nimbus, implement session expiry within the authentication system.',
+])
+def test_project_qualifier_preserves_assignment_and_plan_roles(compose, task):
+    child = frame('Q', task)
+    plan = frame('P', 'Build an authentication system for project Nimbus from schema.sql.')
+    tests = frame('T', 'For project Nimbus, test the authentication system')
+    removal = frame('D', 'Delete the authentication system for project Nimbus')
+    rival = frame('R', 'For project Nimbus, build the authentication system')
+    unknown = frame('U', 'Create the authentication system for project Nimbus')
+    assert compose(child, plan, tests, retrieved={'P'}) == [('Q', 'SubgoalOf', 'P')]
+    assert compose(plan, child) == [('P', 'ParentOf', 'Q')]
+    assert compose(child, tests) == [('Q', 'SameProject', 'T')]
+    assert compose(child, removal) == [('Q', 'SameProject', 'D')]
+    for other in (rival, unknown):
+        assert compose(child, plan, other, retrieved={'P'}) == [('Q', 'SameProject', 'P')]
+    assert compose(child, frame('X', 'Build the authentication system for project Pine')) == []
+
+
+def test_named_output_identifies_a_parent_without_a_plan_role(compose):
+    child = frame('Q', 'Implement the sidebar as part of layout.html')
+    assert compose(child, frame('P', 'Create layout.html')) == [('Q', 'SubgoalOf', 'P')]
+
+
 def test_same_title_on_another_child_cannot_remove_a_competing_plan(compose):
     child = frame('Q', 'Fix the gate in the Lyra garden')
     plan = frame('A', 'Build the garden for Lyra')
@@ -171,3 +222,22 @@ def test_distinct_children_can_share_a_parent(compose):
 ], ids=['project', 'incident', 'disjoint'])
 def test_partial_keys_and_disjoint_work_do_not_grant_reference_access(compose, task, candidate):
     assert compose(frame('Q', task), frame('A', candidate)) == []
+
+
+@pytest.mark.parametrize('instruction', [
+    'Keep this separate from P.', 'Keep this separate from the catalog.', 'Do not use P.',
+])
+def test_isolation_after_a_task_only_excludes_the_named_frame(compose, instruction):
+    query = frame('Q', f'Build a portal for project Elm. {instruction}')
+    catalog = frame('P', 'Build a catalog for project Elm')
+    other = frame('R', 'Build a dashboard for project Elm')
+    assert compose(query, catalog, other) == [('Q', 'RelatedButSeparate', 'P')]
+
+
+@pytest.mark.parametrize('instruction', [
+    'Keep this separate from the schedule.', 'Keep the two tenants isolated.',
+    'Do not keep the two isolated.',
+])
+def test_unresolved_isolation_does_not_exclude_the_whole_project(compose, instruction):
+    query = frame('Q', f'Build a portal for project Elm. {instruction}')
+    assert compose(query, frame('P', 'Build a catalog for project Elm')) == []

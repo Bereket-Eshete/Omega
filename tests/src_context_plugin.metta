@@ -139,6 +139,24 @@
      (test (contains-text (repr $unique) "Sketch another garden") True)
      (test $otherChat ())))
 
+; A completed producer's recorded output survives a focus change. A note is not a second producer.
+!(let* (($stub (py-call (frame_tools.offline_frame_search)))
+        ($_ (test-focus-telegram 51 1 "Lea: Export sign-in attempts for project Nimbus."))
+        ($producer (cfv2-root-current-frame-id))
+        ($_ (once (ctx-add-result "output" "access.ndjson")))
+        ($_ (once (complete-goals-stm "Export complete")))
+        ($_ (test-focus-telegram 51 2 "Lea: Inspect sign-in attempts for project Nimbus."))
+        ($_ (once (ctx-add-result "note" "Read access.ndjson")))
+        ($_ (test-focus-telegram 51 3 "Lea: For project Nimbus, a histogram of sign-in failures requires access.ndjson as input."))
+        ($related (cfv2-related-frames-for-prompt)))
+   (progn
+     (py-call (.stop $stub))
+     (cfv2-init-context-frames)
+     (test (size-atom $related) 1)
+     (test (contains-text (repr $related) $producer) True)
+     (test (contains-text (repr $related) "DependsOn") True)
+     (test (contains-text (repr $related) "context-level Dependency") True)))
+
 ; Tool descriptions alone cannot establish that two user frames share a chat.
 !(let $stub (py-call (frame_tools.offline_frame_search))
    (progn

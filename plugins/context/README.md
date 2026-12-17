@@ -9,10 +9,11 @@ backend, and runtime prompt in this directory.
 When Omega admits a frame, [the composer](frame_relation.py) uses Chroma and
 the configured embeddings to retrieve candidates. The [symbolic rules](frame_algebra.py)
 decide which links to publish without a chat model. Chroma distance ranks candidates.
-The latest live snapshot wins over the stored sketch. Direct frame references,
-recorded steps, identified dependencies, output references and the focus of
-an unqualified resume can take priority over the shortlist. The normal limit
-is five frames.
+The latest live snapshot wins over the stored sketch. A stored sketch alone
+can lack constraints, results or status changes recorded after admission.
+Unique message replays, direct frame references, recorded steps, identified
+dependencies, output references and the focus of an unqualified resume can
+take priority over the shortlist. The normal limit is five frames.
 
 MeTTa passes live frames as nested fields so punctuation in messages cannot
 change frame boundaries. Stored Chroma sketches still use the text format.
@@ -21,11 +22,16 @@ A tool-created task without a route stays separate even if a frame is focused.
 
 The [extractor](frame_evidence.py) reads the query **Q**, candidates **P** and
 other session frames. A frame carries its source, scope, task and state. A temporary
-graph indexes titles, qualified plans, steps and outputs by their owners. For
-example, `Q → requires → prices.csv ← provides ← P` supports `DependsOn(Q, P)`
+graph indexes message identities, titles, plans, steps, outputs and named
+results by their owners. For example,
+`Q → requires → prices.csv ← provides ← P` supports `DependsOn(Q, P)`
 only when the scope matches and P is the unique provider. A competing writer
-outside the shortlist can invalidate that inference. The graph is discarded
-after admission. Only direct outgoing `Relation` atoms are saved in MeTTa.
+outside the shortlist can invalidate that inference. If Q has no project,
+all writers of that path in the same chat count toward ambiguity. Only a
+sole writer with no project can match. A producer claiming two projects can
+block a file or result match in either project, but cannot win it.
+The graph is discarded after admission.
+Only direct outgoing `Relation` atoms are saved in MeTTa.
 
 For example, “Build the kiosk for Pine. It must produce receipts.” assigns
 receipt production to the kiosk. “Implement receipt generation for Pine” can
@@ -58,10 +64,21 @@ recorded steps remain usable even when local retrieval fails.
 The existing `ctx-add-result variant metrics` tool can record facts. Use
 `output` for a produced path, `requires` for a required input, `step` for
 an agreed plan step, `project` or `incident` for an established identifier,
-and `result` or `decision` for an outcome. For example, `(Entry output "prices.csv")`
-asserts a file, while mentioning that path in a note does not. Use the complete
-path or versioned identifier when it matters. The composer reads these entries
+and `result` or `decision` for an outcome. The composer reads these entries
 from the live snapshot without re-embedding the frame.
+
+After verifying an export, record `(ctx-add-result "output" "prices.csv")`
+on the producing frame before completing it. “For project Oak, use prices.csv
+to prepare a budget” then identifies the project and input at admission.
+A note mentioning the file cannot establish ownership. Use the exact path
+or versioned identifier because the composer does not check the filesystem.
+
+For a dataset, record its name with `(ctx-add-result "result" "ticket sales")`.
+“Group those ticket sales by region” can then identify the result even if its
+frame has a different title. The name must match in the same chat and project.
+A competing result or task title blocks the link, even outside the shortlist.
+Notes, decisions and file paths alone cannot identify a dataset by name.
+Direct references to a frame, title or file still use their existing rules.
 
 ## Relational algebra
 
@@ -86,7 +103,7 @@ and otherwise requires **created(P) ≤ created(Q)**.
 
 | Label from Q to P | Required evidence or operation | Prompt level alone |
 | --- | --- | --- |
-| DuplicateOf | Same routed message and directive, explicit repeat of P, or identical open project work with matching source, sender, output and constraints and no message IDs. An explicit repeat is directional. | Working |
+| DuplicateOf | A unique message replay, an explicit duplicate reference to P, or a unique match for the same pending work without a chat route. | Working |
 | ContinuationOf | T and a request to resume an identified open P. A bare resume requires compatible focus, sender and source. | Working |
 | FollowUp | T and a request extending an observed result or decision of P. A file target requires that observed output. An explicit frame ID can also refer to a completion summary. | Working |
 | SubgoalOf | H, supported by a parent ID, a unique recorded step, an explicit assignment or a uniquely matching scoped plan or responsibility. | Working |
@@ -101,10 +118,23 @@ and otherwise requires **created(P) ≤ created(Q)**.
 
 The table describes evidence. [Rule order](frame_algebra.py) decides which
 proof wins. Explicit isolation and disjointness are checked first. An existing
-exclusion vetoes only the same ordered pair. Among structural and shared facts
-the priority is hierarchy, dependency, incident, then project. Within a
-structural family, zero supported directions means try the next rule, one
-selects its label, and two veto the pair. The allowed-label filter runs
+exclusion vetoes only the same ordered pair. The final sentence of a task can
+name a frame to exclude. If the target is unclear, the composer withholds
+context without recording exclusions for the whole project or incident.
+
+Telegram edits keep their message ID. A replay requires the same stored user
+directive, including chat, nonzero message ID and sender, before task wording
+is normalized. A new ID or a missing ID cannot establish a replay. Without
+a chat route, both frames must still be open and plan the same file, with no
+recorded output and matching project, source, sender, parent, incident,
+request, inputs and constraints in the available snapshots. Repeating a
+completed export can mean a fresh run. A shared project still supports
+`SameProject` in that case.
+
+Among structural and shared facts the priority is hierarchy, dependency,
+incident, then project. Within a structural family, the composer tries the
+next rule if neither direction is supported. One supported direction selects
+its label. Two supported directions veto the pair. The allowed-label filter runs
 after proof selection and cannot promote a weaker label.
 
 Key equality is symmetric and transitive on frames with a known key.

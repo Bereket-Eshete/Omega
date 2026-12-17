@@ -37,6 +37,18 @@ class Proof:
     reason: str
 
 
+def _duplicate_key(node: Evidence) -> str | tuple | None:
+    """Routed requests need message identity. Otherwise compare pending work only."""
+    if node.chat:
+        return node.replay_key
+    if not node.project or node.source not in {"UserDirective", "AgentDirective"}:
+        return None
+    if node.status not in ev.OPEN or not node.provides or node.outputs:
+        return None
+    return (node.project, node.source, node.sender, node.parent, node.incident,
+            node.request, node.provides, node.requires, node.constraints)
+
+
 class EvidenceGraph:
     """Index frame → fact ← frame paths across the session, including competing owners."""
 
@@ -49,8 +61,15 @@ class EvidenceGraph:
         self._resolved: dict[str, str | None] = {}
         self.targets_by_name = defaultdict(set)
         for node in frames:
+            if key := _duplicate_key(node):
+                self.index["duplicate", key].add(node.id)
             if node.title:
                 self.index["title", node.title].add(node.id)
+                # A title can compete for a reference, but only a recorded result can win.
+                if key := ev.result_name(node.title):
+                    self.index["result", key].add(node.id)
+            for result in node.result_names:
+                self.index["result", result].add(node.id)
             for artifact in node.provides:
                 self.index["output", artifact].add(node.id)
             for step in node.steps:
@@ -81,7 +100,7 @@ class EvidenceGraph:
                 self.ambiguous_children.update(targets)
             elif targets:
                 child, = targets
-                if plan.target == child or ev.operation(self.frames[child].request):
+                if plan.target == child or ev.operation(self.frames[child].body):
                     self.index["include", child].add(plan.id)
 
         # Live facts have one orientation even when no Relation has been saved.
@@ -102,12 +121,20 @@ class EvidenceGraph:
         return {fid for fid in ids if self.frames[fid].status in ev.OPEN | {"Completed"}
                 and self.frames[fid].chat == node.chat and not self.frames[fid].uncertain}
 
-    def owners(self, node: Evidence, kind: str, key: str) -> set[str]:
-        return {fid for fid in self.index.get((kind, key), ())
-                if fid != node.id and self.frames[fid].chat == node.chat
-                and (self.frames[fid].project == node.project
-                     or (kind == "title" and not node.project)
-                     or (kind == "include" and not self.frames[fid].project))}
+    def owners(self, node: Evidence, kind: str, key: str | tuple) -> set[str]:
+        peers = {fid for fid in self.index.get((kind, key), ())
+                 if fid != node.id and self.frames[fid].chat == node.chat}
+        if kind == "duplicate":
+            return peers  # Project facts learned later cannot distinguish copies of one message.
+        # Conflicting project claims can block a choice but cannot establish ownership.
+        project = node.project
+        if kind in {"output", "result"} and len(peers) > 1:
+            rivals = {fid for fid in peers if not project or project in self.frames[fid].project_claims}
+            if len(rivals) > 1:
+                return rivals
+        return {fid for fid in peers if self.frames[fid].project == project
+                or (kind == "title" and not project)
+                or (kind == "include" and not self.frames[fid].project)}
 
     def direct_candidates(self, q: Evidence) -> set[str]:
         """Live structural neighbors and explicit references can bypass retrieval."""
@@ -120,8 +147,12 @@ class EvidenceGraph:
             if dst == q.id:
                 direct.add(src)
         anchors = [("step", q.request)]
+        if q.replay_key:
+            anchors.append(("duplicate", q.replay_key))
         if q.action in {"extend", "separate", "replace"}:
             anchors.append(("output", q.target))
+        if q.action == "transform":
+            direct.update(self._targets(q))
         for kind, key in anchors:
             owners = self.owners(q, kind, key)
             if len(owners) == 1:
@@ -129,6 +160,13 @@ class EvidenceGraph:
         return direct
 
     def _targets(self, node: Evidence) -> set[str]:
+        if node.action == "transform":
+            matches = self.owners(node, "result", node.target)
+            if len(matches) == 1:
+                producer = self.frames[next(iter(matches))]
+                if node.target in producer.result_names and producer.status in ev.OPEN | {"Completed"}:
+                    return matches
+            return set()
         if node.target in self.frames:
             return {node.target}
         if re.fullmatch(ev.FILE, node.target):
@@ -139,11 +177,20 @@ class EvidenceGraph:
         """Resolve once across all plan types, including claims that can only veto."""
         if child.id in self.ambiguous_children:
             return None
-        role, target = ev.contribution(child.request, self.targets_by_name[child.chat])
+        role, target = ev.contribution(child.body, self.targets_by_name[child.chat])
         plans = self.owners(child, role, target)
         if child.action == "part" and self._is_assignment(child):
-            plans.update(fid for fid in self._targets(child)
-                         if not role or ev.operation(self.frames[fid].request) in ("", role))
+            targets = self._targets(child)
+            file_target = re.fullmatch(ev.FILE, child.target)
+            if file_target and len(targets) > 1:
+                return None
+            for fid in targets:
+                plan_role = ev.operation(self.frames[fid].body)
+                # An unknown role can veto a title match. A named file has a recorded producer.
+                if role and not plan_role and not file_target:
+                    return None
+                if not role or plan_role in ("", role):
+                    plans.add(fid)
         plans.update(self.owners(child, "include", child.id))
 
         work = child.requested
@@ -183,7 +230,7 @@ class EvidenceGraph:
 
     @staticmethod
     def _is_assignment(node: Evidence) -> bool:
-        return bool(ev.operation(node.request) or node.request.lower().startswith(("subtask of ", "subgoal of ")))
+        return bool(ev.operation(node.body) or node.body.lower().startswith(("subtask of ", "subgoal of ")))
 
     def prove(self, q: Evidence, p: Evidence) -> Proof | None:
         """Choose a supported directed edge. Exclusion and replacement take precedence."""
@@ -198,19 +245,15 @@ class EvidenceGraph:
             return Proof("Unrelated", "Explicitly disjoint task") if target else None
         if q.action == "separate":
             return Proof("RelatedButSeparate", "Explicit instruction to isolate this work") if target else None
-        if re.search(r"\bkeep .+ (?:separate|apart|isolated)\b", q.request, re.I):
-            if same_project or same_incident:
-                return Proof("RelatedButSeparate", "Explicit instruction to isolate this work")
+        if q.uncertain or p.uncertain or (q.project and p.project and not same_project):
             return None
-        if q.uncertain or (q.project and p.project and not same_project):
-            return None
-        if q.message and q.message == p.message and q.request == p.request and q.sender == p.sender:
-            return Proof("DuplicateOf", "Same chat message and directive")
-        if p.uncertain:
-            return None
+        if (key := _duplicate_key(q)) and self.owners(q, "duplicate", key) == {p.id}:
+            if q.replay_key:
+                return Proof("DuplicateOf", "Same chat message and directive")
+            return Proof("DuplicateOf", "Same open project work and named deliverable")
         if q.multipart and p.parent != q.id and q.parent != p.id:
             return None
-        if q.action in {"resume", "extend", "replace"} and q.created and p.created > q.created:
+        if q.action in {"resume", "extend", "transform", "replace"} and q.created and p.created > q.created:
             return None
         if q.action == "replace":
             if target and (q.target == p.id or not p.constraints):
@@ -218,14 +261,12 @@ class EvidenceGraph:
             return None
         if q.action == "repeat" and target:
             return Proof("DuplicateOf", "Explicit repeat of the same task")
-        if (same_project and q.request == p.request and p.status in ev.OPEN and q.sender == p.sender
-                and q.source == p.source and not (q.message or p.message)
-                and q.provides & p.provides and q.constraints == p.constraints):
-            return Proof("DuplicateOf", "Same open project work and named deliverable")
         if q.action == "resume":
             if target and p.status in ev.OPEN:
                 return Proof("ContinuationOf", "Resumes the identified unfinished task")
             return None
+        if q.action == "transform" and target:
+            return Proof("FollowUp", "Transforms a uniquely named result")
         if q.action == "extend" and target:
             observed = q.target in p.outputs if re.fullmatch(ev.FILE, q.target) else p.has_outcome
             if observed or (q.target == p.id and p.has_summary):
