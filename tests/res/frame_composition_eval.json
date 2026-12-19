@@ -51,6 +51,22 @@
     "evidence": "One plan owns the requested step."
   },
   {
+    "id": "scoped-step",
+    "candidate": "[51] [1] Lea: Plan the festival for project Larch.",
+    "entry": ["step", "Book the choir"],
+    "query": "[51] [2] Lea: For project Larch, book the choir.",
+    "relation": "SubgoalOf", "prompt": "Working",
+    "evidence": "The request and the recorded step name the same work within the same project."
+  },
+  {
+    "id": "alternate-source",
+    "candidate": "[51] [1] Lea: Draw the trail map",
+    "entry": ["output", "trail.svg"],
+    "query": "[51] [2] Lea: Revise trail.svg into a travel guide using the attached copy.",
+    "relation": null, "prompt": "Excluded",
+    "evidence": "An explicit alternate source prevents using the recorded output."
+  },
+  {
     "id": "competing-plans",
     "candidate": "[51] [1] Lea: Plan the concert",
     "rival": "[51] [3] Lea: Organize the festival",

@@ -18,6 +18,7 @@
 ; This test exercises tool recording without running frame initialization.
 (= (maxFrameHistoryEvents) 100)
 !(change-state! &cfv2-current-frame-id FrameToolTest)
+!(change-state! &cfv2-request-frame-id NoRequest)
 !(change-state! &cfv2-current-results ())
 !(change-state! &cfv2-current-history-summary "")
 !(change-state! &cfv2-frame-event-space ())

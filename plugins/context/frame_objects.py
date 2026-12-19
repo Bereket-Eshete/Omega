@@ -78,7 +78,7 @@ def compare(pairs: set[Pair], embed: Embed | None) -> tuple[set[Pair], set[Pair]
         same_spelling = x.replace(" ", "").casefold() == y.replace(" ", "").casefold()
         if same_spelling or (whole >= .88 and context >= .93):
             possible.add((x, y))
-        if check:
+        if check and not same_spelling:
             a, b, min_whole, min_context, min_word = check
             if (whole >= min_whole and context >= min_context
                     and cosine(f"query: {a}", f"query: {b}") >= min_word):

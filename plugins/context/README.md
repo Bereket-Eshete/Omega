@@ -13,7 +13,13 @@ The latest live snapshot wins over the stored sketch. A stored sketch alone
 can lack constraints, results or status changes recorded after admission.
 Unique message replays, direct frame references, recorded steps, identified
 dependencies, output references and the focus of an unqualified resume can
-take priority over the shortlist. The normal limit is five frames.
+take priority over the shortlist. An explicit instruction to isolate, replace,
+resume or repeat a task can also identify it by a unique title in scope.
+The normal limit is five frames.
+
+When the new frame takes focus, the agent receives the actual user request
+in its user message. If another frame remains focused, that message carries
+only an admission notice. Neither behavior grants access to an earlier frame.
 
 MeTTa passes live frames as nested fields so punctuation in messages cannot
 change frame boundaries. Stored Chroma sketches still use the text format.
@@ -28,8 +34,8 @@ results by their owners. For example,
 only when the scope matches and P is the unique provider. A competing writer
 outside the shortlist can invalidate that inference. If Q has no project,
 all writers of that path in the same chat count toward ambiguity. Only a
-sole writer with no project can match. A producer claiming two projects can
-block a file or result match in either project, but cannot win it.
+sole writer with no project can match. A frame claiming two projects can
+block a file, result or title match in either project, but cannot win it.
 The graph is discarded after admission.
 Only direct outgoing `Relation` atoms are saved in MeTTa.
 
@@ -54,9 +60,10 @@ owner. Neither can establish ownership by itself. The graph checks all rivals,
 including qualified assignments outside the shortlist. It encodes at most one
 batch of 64 distinct strings per admission.
 
-Without local object comparison, a sole exact or initialism match can still
-win. If another plan claims the same action in the same chat and scope, the
-composer withholds the inferred parent. For example, “send SMS” and “deliver
+Without local object comparison, a sole exact match can still win. Matching
+initials alone cannot establish ownership. If another plan claims the same
+action in the same chat and scope, the composer withholds the inferred parent.
+For example, “send SMS” and “deliver
 text messages” could describe the same work. This rule also applies when
 comparison fails or exceeds the batch limit. Explicit parent IDs and unique
 recorded steps remain usable even when local retrieval fails.
@@ -67,24 +74,72 @@ an agreed plan step, `project` or `incident` for an established identifier,
 and `result` or `decision` for an outcome. The composer reads these entries
 from the live snapshot without re-embedding the frame.
 
+Record results before completing or switching frames. During an agent request,
+`ctx-add-result` checks that the frame captured by `BeforeRequest` is still
+current. If focus moved to another frame, the tool returns
+`RESULT-REJECTED-FRAME-CHANGED` without writing to either frame. Wait for the
+next request before recording results for the newly focused frame.
+
 After verifying an export, record `(ctx-add-result "output" "prices.csv")`
 on the producing frame before completing it. “For project Oak, use prices.csv
 to prepare a budget” then identifies the project and input at admission.
 A note mentioning the file cannot establish ownership. Use the exact path
 or versioned identifier because the composer does not check the filesystem.
 
-For a dataset, record its name with `(ctx-add-result "result" "ticket sales")`.
-“Group those ticket sales by region” can then identify the result even if its
-frame has a different title. The name must match in the same chat and project.
-A competing result or task title blocks the link, even outside the shortlist.
-Notes, decisions and file paths alone cannot identify a dataset by name.
-Direct references to a frame, title or file still use their existing rules.
+Record a result by name with `(ctx-add-result "result" "ticket sales")`.
+“Summarize the ticket sales” and “Summarize those ticket sales” both look
+for the same result in the same chat and project. A second producer or an
+unresolved matching title blocks the link, even outside the shortlist.
+A completed task that recorded only a decision, such as a rejected deletion,
+does not compete for the data. A title alone cannot establish ownership.
+“Revise the map” can still identify “Draw a map” when that frame uniquely
+produced `map.svg` and the filename stem matches the title.
+For transformations the extractor accepts a short output format such as
+“French” or “a travel guide”. A longer clause may supply a different input.
+The composer then withholds the result lookup, even for files and frame IDs.
+
+### Referring to earlier answers
+
+The agent often sends a reply in one tool batch and completes the frame in
+the next. The plugin pairs those actions by the frame captured at
+`BeforeRequest`. A switch, a competing send or a failed completion invalidates
+the pending answer. A completion summary alone cannot establish a reply.
+A successful tool return records production without confirming delivery.
+
+The session retains up to 16 completed answer excerpts of 1,200 characters
+each outside Chroma. Idle steps leave completed answers intact. The composer
+checks the live owner, sender, chat, project and status before using an
+excerpt. Private Telegram replies must match the chat and any supplied
+message ID. Bare sends require a known authenticated owner. Group chats do
+not use this fallback.
+
+A request such as “Rewrite the River Fair invitation you just wrote” can
+identify the preceding answer even if the answer says “Join us at River
+Fair”. The original request and summary name the invitation, and at least
+two subject words appear in the answer. A recorded result can also supply
+the name. The test channel supports this named edit without a Telegram route.
+
+When ordinary proofs produce no links, the composer can resolve a limited
+set of conversational references in private Telegram messages. A short
+comparative edit refers to the preceding turn. A named component must occur
+in that answer. Original and latest versions use direct `FollowUp` links
+between matching outputs to rule out alternatives. A comparison of two
+named subjects requires both inputs. An ambiguous comparison such as
+“Compare the two things we discussed” supplies neither. These are bounded
+language heuristics. They can miss paraphrases and can mistake a shared
+description for the same subject.
+
+Record an agreed step on its owning plan with `(ctx-add-result "step" "Book the choir")`.
+When that plan belongs to project Larch, “For project Larch, book the choir”
+identifies the same step. Matching checks the project separately and permits
+sentence capitalization of the first word. The remaining text, including
+case-sensitive file names, must match. A second owner in scope vetoes the choice.
 
 ## Relational algebra
 
 Let **F** be the frame IDs represented by the query, live snapshots and
 retrieved sketches. Let **L** be the 12 labels below. For a fixed admission,
-`prove` defines a partial function **F × F ⇀ L**.
+the composer defines a partial function **F × F ⇀ L**.
 It considers distinct frames in the same chat and selects at most one label
 for each ordered pair **(Q, P)**. An internal `SubFrame` and its goal belong
 to their owning frame. Their existence supplies no evidence of a second
@@ -105,10 +160,10 @@ and otherwise requires **created(P) ≤ created(Q)**.
 | --- | --- | --- |
 | DuplicateOf | A unique message replay, an explicit duplicate reference to P, or a unique match for the same pending work without a chat route. | Working |
 | ContinuationOf | T and a request to resume an identified open P. A bare resume requires compatible focus, sender and source. | Working |
-| FollowUp | T and a request extending an observed result or decision of P. A file target requires that observed output. An explicit frame ID can also refer to a completion summary. | Working |
+| FollowUp | T and a request extending a uniquely identified result of P. A file requires a recorded output. An explicit frame ID can also refer to a decision or completion summary. | Working |
 | SubgoalOf | H, supported by a parent ID, a unique recorded step, an explicit assignment or a uniquely matching scoped plan or responsibility. | Working |
 | ParentOf | H⁻¹. Apply the same direct part test with P as child. | Working |
-| DependsOn | D, supported by a required frame ID or a unique eligible provider of a required input. A promised output can establish need before delivery. | Dependency |
+| DependsOn | D, supported by a required frame ID or a unique eligible provider of a required input. Both resolved inputs of a named comparison qualify. A promised output can establish need before delivery. | Dependency |
 | Blocks | D⁻¹. P requires Q. This leaves both statuses unchanged. | Dependency |
 | Supersedes | T and an explicit replacement of P. Replacing a constrained frame requires its ID. | Reference without history |
 | SameProject | Key equality for the project ID. | Reference |
@@ -122,9 +177,11 @@ exclusion vetoes only the same ordered pair. The final sentence of a task can
 name a frame to exclude. If the target is unclear, the composer withholds
 context without recording exclusions for the whole project or incident.
 
-Telegram edits keep their message ID. A replay requires the same stored user
-directive, including chat, nonzero message ID and sender, before task wording
-is normalized. A new ID or a missing ID cannot establish a replay. Without
+Telegram edits keep their message ID. A replay requires a unique match on the
+original user directive, including chat, nonzero message ID, sender and
+whitespace. A question can be replayed. A merged message, a truncated preview
+or a compacted search document alone cannot establish a replay. A second
+possible copy in search history can still make the match ambiguous. Without
 a chat route, both frames must still be open and plan the same file, with no
 recorded output and matching project, source, sender, parent, incident,
 request, inputs and constraints in the available snapshots. Repeating a
@@ -161,8 +218,8 @@ closure **G⁺ = G ∪ G² ∪ G³ ∪ …** represents reachability. The cycle 
 rejects a proposed normalized edge **(a, b)** exactly when **(b, a) ∈ G⁺**.
 The proposal already provides the outward edge, so a single search per
 proposed structural label suffices to find all paths back to the query.
-Check the full batch before limiting results, since two proposals can
-close a cycle together. Existing edges remain unchanged.
+Check the full batch before filtering labels or limiting results, since two
+proposals can close a cycle together. Existing edges remain unchanged.
 
 For example, saved links `SubgoalOf(A, B)` and `ParentOf(C, B)` make C
 an ancestor of A. The path rules out `SubgoalOf(C, A)`. It grants A no

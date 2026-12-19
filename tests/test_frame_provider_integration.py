@@ -186,6 +186,56 @@ def test_completed_export_needs_replay_evidence(relations):
     assert '(Class SameProject)' in compose(relations, query, prior, frame('X', routed))
 
 
+def test_replay_checks_identity_before_language_uncertainty(relations):
+    task = '[51] [7] Lea: Count the seats?'
+    query = frame('Q', task)
+    prior = frame('P', task, status='Completed')
+    relations._search_top_k.return_value = []
+    assert '(Class DuplicateOf)' in compose(relations, query, prior)
+    assert compose(relations, query, prior, frame('R', task)) == '()'
+    assert compose(relations, query.replace('[7]', '[8]'), prior) == '()'
+
+
+def test_replay_cannot_override_conflicting_scope_or_an_unverified_copy(relations):
+    task = '[51] [7] Lea: Count seats for project Oak'
+    query, prior = frame('Q', task), frame('P', task)
+    conflict = frame('P', task, '(results ((Entry project Elm)))')
+    assert compose(relations, query, conflict) == '()'
+    rival, = relations._parse_frame_sketches(frame('R', task))
+    relations._search_top_k.return_value = [
+        {'frameID': 'R', 'document': relations._frame_document(rival), 'metadata': {'source': 'UserDirective'}}
+    ]
+    assert 'DuplicateOf' not in compose(relations, query, prior)
+    assert '(Class DuplicateOf)' in compose(relations, query, prior, frame('R', task.replace('Count', 'Check')))
+
+
+@pytest.mark.parametrize('first,second', [
+    ('Print "one  two"', 'Print "one two"'),
+    ('Print one\ntwo', 'Print one two'),
+    ('x' * 950 + 'a', 'x' * 950 + 'b'),
+    ('Read this...<truncated>', 'Read this...<truncated>'),
+    ('A | [51] [2] Lea: B', 'A | [51] [2] Lea: B'),
+])
+def test_compacted_or_batched_text_cannot_prove_replay(relations, first, second):
+    def live(fid, text):
+        return ['Frame', ['frameID', fid], ['source', 'UserDirective'],
+                ['status', 'Active'], ['deliverables', ['[51] [1] Lea: ' + text]]]
+
+    assert relations.cfv2_compose_frame_relations(
+        live('Q', second), 'Q', CLASSES, 'Local', 5, [live('P', first)], 'P', 'telegram') == '()'
+
+
+def test_replay_preserves_legacy_whitespace_and_requires_a_complete_source(relations):
+    task = '[51] [7] Lea: Send a  b'
+    prior = frame('P', task)
+    query = frame('Q', task.replace('  ', ' '))
+    assert compose(relations, query, prior) == '()'
+    parsed, = relations._parse_frame_sketches(prior)
+    relations._search_top_k.return_value = [{'frameID': 'P', 'document': relations._frame_document(parsed),
+                                             'metadata': {'source': 'UserDirective'}}]
+    assert compose(relations, query) == '()'
+
+
 @pytest.mark.parametrize('message,edit,source,channel', [
     ('7', 'Please ', 'UserDirective', 'telegram'),
     ('7', '', 'AgentDirective', 'telegram'),
@@ -275,6 +325,68 @@ def test_explicit_or_focused_target_precedes_ranked_hit(relations, task):
         assert compose(relations, frame('Q', task), frame('P', 'Draft minutes')) == '()'
 
 
+@pytest.mark.parametrize('task,label', [
+    ('Keep this separate from the map', 'RelatedButSeparate'),
+    ('Continue the map', 'ContinuationOf'),
+    ('Replace the map with a list', 'Supersedes'),
+    ('Same task as the map', 'DuplicateOf'),
+])
+def test_unique_explicit_title_outside_retrieval(relations, task, label):
+    relations._search_top_k.return_value = []
+    query = frame('Q', '[51] [3] Lea: ' + task)
+    prior = frame('P', '[51] [1] Lea: Draw the map')
+    rival = frame('R', '[51] [2] Lea: Review the map')
+    assert f'(Class {label})' in compose(relations, query, prior, rival.replace('[51]', '[52]'))
+    assert compose(relations, query, prior, rival) == '()'
+    assert compose(relations, query, prior.replace('[51]', '[52]')) == '()'
+    scoped = frame('Q', '[51] [3] Lea: For project Oak, ' + task)
+    plan = frame('P', '[51] [1] Lea: Draw the map for project Oak')
+    conflict = '(results ((Entry project Oak) (Entry project Pine)))'
+    assert compose(relations, scoped, plan, frame('R', '[51] [2] Lea: Review the map', conflict)) == '()'
+    assert compose(relations, scoped, plan, frame('R', '[51] [2] Lea: Review the map for project Oak', conflict)) == '()'
+
+
+@pytest.mark.parametrize('hits', [[], [{'frameID': 'P'}]])
+def test_invalid_project_cannot_turn_a_scoped_reference_into_an_unscoped_one(relations, hits):
+    relations._search_top_k.return_value = hits
+    prior = frame('P', 'Draw the map for project Elm')
+    for unknown in ('UNKNOWN', 'NONE'):
+        assert compose(relations, frame('Q', f'Continue the map for project {unknown}'), prior) == '()'
+        assert compose(relations, frame('Q', f'Replace the map with a list for project {unknown}'), prior) == '()'
+    conflict = frame('Q', 'Keep this separate from the map for project Oak', '(results ((Entry project Pine)))')
+    assert compose(relations, conflict, prior) == '()'
+
+
+@pytest.mark.parametrize('target', ['P', 'the dashboard'])
+def test_assignment_role_comes_from_the_task_before_the_reference(relations, target):
+    plan = frame('P', 'Test the dashboard')
+    query = frame('Q', f'Write a regression test as part of {target}')
+    assert '(Class SubgoalOf)' in compose(relations, query, plan)
+    assert compose(relations, frame('Q', f'I will write a test as part of {target}'), plan) == '()'
+
+
+def test_allowed_classes_filter_the_proof_without_changing_it(relations):
+    relations.lib_llm_ext.useLocalEmbedding = lambda texts: [
+        [0.0, 1.0] if 'log' in text else [1.0, 0.0] for text in texts
+    ]
+    query = frame('Q', 'Implement receipt generation for project Pine')
+    plan = frame('P', 'Plan checkout including receipt generation for project Pine')
+    rival = frame('R', 'Build the terminal for project Pine. It must produce logs.')
+    assert '(Class SubgoalOf)' in compose(relations, query, plan, rival)
+    assert compose(relations, query, plan, rival, classes='(SameProject)') == '()'
+
+
+def test_allowed_classes_cannot_hide_a_cycle(backend):
+    query = frame('Q', 'Stage one', '(results ((Entry step "Stage two")))')
+    parent = frame('P', 'Plan', '(results ((Entry step "Stage one")))')
+    child = frame('A', 'Stage two')
+    q, = backend._parse_frame_sketches(query)
+    frames = backend._candidates([], f'({parent} {child})')
+    for allowed in ({'SubgoalOf', 'ParentOf'}, {'SubgoalOf'}):
+        assert backend.frame_algebra.compose(q, frames, set(frames), allowed, '', 5,
+                                             existing=[('P', 'SubgoalOf', 'A')]) == []
+
+
 def test_positive_allowlist_cannot_bypass_an_exclusion(relations):
     result = compose(relations, frame('Q', 'Keep this separate from P for project Oak'),
                      frame('P', 'Plan for project Oak'), classes='(SameProject)')
@@ -349,6 +461,24 @@ def test_only_local_plan_names_can_veto_a_scoped_assignment(relations):
 def test_composer_rejects_incorrect_query_ids_before_retrieval(relations, query_id):
     assert relations.cfv2_compose_frame_relations(frame('Q', 'Continue P'), query_id, CLASSES) == '()'
     relations._upsert_changed_frames.assert_not_called()
+
+
+def test_upsert_keeps_changed_frames_and_embeddings_in_order(backend):
+    frames = backend._parse_frame_sketches('(' + ' '.join(frame(fid, 'Draw ' + fid) for fid in 'ABC') + ')')
+    collection = Mock()
+    backend._get_collection = Mock(return_value=collection)
+    collection.get.return_value = {}
+    backend._embed_texts = Mock(return_value=[[2.0]])
+    backend._upsert_changed_frames([frames[1]], 'Local')
+    stored = collection.upsert.call_args.kwargs
+    collection.get.return_value = stored
+    backend._embed_texts = Mock(return_value=[[1.0], [3.0]])
+    assert backend._upsert_changed_frames(frames, 'Local') == {'A': [1.0], 'C': [3.0]}
+    batch = collection.upsert.call_args.kwargs
+    assert batch['ids'] == [meta['frameID'] for meta in batch['metadatas']] == ['A', 'C']
+    assert batch['documents'] == [backend._frame_document(f) for f in frames[::2]]
+    assert batch['embeddings'] == [[1.0], [3.0]]
+    backend._embed_texts.assert_called_once_with(batch['documents'], 'Local')
 
 
 @pytest.mark.parametrize('ids', [('B', 'Q', 'A'), ('B', 'A', 'C')])
@@ -430,6 +560,7 @@ def test_explicit_and_recorded_anchors_outside_shortlist(relations):
     'Group those staging sign-in attempts by day as well.',
     'Sort these staging sign-in attempts by time.',
     'Summarize those staging sign-in attempts.',
+    'Summarize the staging sign-in attempts.',
 ])
 def test_follow_up_resolves_a_unique_recorded_result(relations, task):
     query = frame('Q', task)
@@ -444,13 +575,25 @@ def test_follow_up_resolves_a_unique_recorded_result(relations, task):
     assert compose(relations, query, frame('P', 'Export the audit', result, 'Failed')) == '()'
 
 
+@pytest.mark.parametrize('article', ['the', 'those'])
+def test_follow_up_prefers_the_export_over_a_rejected_deletion(relations, article):
+    query = frame('Q', f'Summarize {article} staging sign-in attempts')
+    deletion = frame('P', 'Delete the staging sign-in attempts', '(results ((Entry decision rejected)))', 'Completed')
+    export = frame('R', 'Export the audit', '(results ((Entry result "staging sign-in attempts")))', 'Completed')
+    assert compose(relations, query, deletion) == '()'
+    edges = compose(relations, query, deletion, export)
+    assert '(FrameID-2 R) (Class FollowUp)' in edges
+    assert '(FrameID-2 P)' not in edges
+
+
 @pytest.mark.parametrize('entry', [
     'note "The audit is in access.ndjson."', 'output deletion-receipt.json',
     'decision rejected', 'result "Counted 31 attempts"', 'result "production sign-in attempts"',
 ])
 def test_follow_up_cannot_bind_an_unrelated_outcome_by_title(relations, entry):
     old = frame('P', 'Delete the staging sign-in attempts', f'(results ((Entry {entry})))', 'Completed')
-    for task in ('Summarize those staging sign-in attempts', 'Group those staging sign-in attempts by day'):
+    for task in ('Summarize those staging sign-in attempts', 'Summarize the staging sign-in attempts',
+                 'Group those staging sign-in attempts by day'):
         assert compose(relations, frame('Q', task), old) == '()'
 
 
@@ -467,11 +610,202 @@ def test_named_result_does_not_replace_ordinary_title_or_file_references(relatio
     assert '(Class FollowUp)' in compose(relations, frame('Q', 'Revise the map'), prior)
     assert '(Class FollowUp)' in compose(relations, frame('Q', 'Revise map.svg'), prior)
     assert compose(relations, frame('Q', 'Revise those maps'), prior) == '()'
+    rival = frame('R', 'Draw another map', '(results ((Entry output map.svg)))')
+    assert compose(relations, frame('Q', 'Revise the map'), prior, rival) == '()'
 
 
-def test_named_result_preserves_scope_and_source_qualifiers(relations):
+@pytest.mark.parametrize('target', ['P', 'map.svg', 'the map'])
+def test_follow_up_keeps_explicit_references_with_a_multiword_destination(relations, target):
+    prior = frame('P', 'Draw a map', '(results ((Entry output map.svg)))')
+    query = frame('Q', f'Revise {target} into a travel guide')
+    assert '(Class FollowUp)' in compose(relations, query, prior)
+
+
+@pytest.mark.parametrize('target', ['P', 'map.svg', 'the map'])
+@pytest.mark.parametrize('source', [
+    'using my attachment', 'from the pasted draft', 'based on my uploaded draft only',
+    'with the attached text', '— use my version', ': "Replace this"',
+])
+def test_other_input_cannot_select_a_previous_result(relations, target, source):
+    prior = frame('P', 'Draw a map', '(results ((Entry output map.svg) (Entry result map)))')
+    query = frame('Q', f'Revise {target} into a travel guide {source}')
+    assert compose(relations, query, prior) == '()'
+
+
+def test_alternate_input_after_destination_is_not_part_of_the_format(relations):
+    prior = frame('P', 'Write a welcome for Oak Day', '(results ((Entry result "Oak Day welcome")))', 'Completed')
+    task = 'Revise the Oak Day welcome into a four-word headline'
+    assert 'FollowUp' in compose(relations, frame('Q', task), prior)
+    assert compose(relations, frame('Q', task + ' based on my uploaded draft only'), prior) == '()'
+    for qualifier in ('as of Friday', 'as per attachment', 'as in attachment'):
+        assert compose(relations, frame('Q', 'Summarize the Oak Day welcome ' + qualifier), prior) == '()'
+
+
+@pytest.mark.parametrize('kind', ['stm', 'ltm'])
+def test_observed_answer_requires_unambiguous_completed_batch(backend, kind):
+    def observe(owner, results):
+        _, answers = backend.frame_helpers.cfv2_observe_replies(owner, results, [], [], 'test')
+        return answers[0] if answers else []
+
+    send = ['COMMAND_RETURN', ['send', 'My answer'], 'SUCCESS, RETURN: [None]']
+    done = ['COMMAND_RETURN', [f'complete-goals-{kind}', 'Ready'],
+            f"SUCCESS, RETURN: ['FRAME-COMPLETED-STORED-{kind.upper()}']"]
+    note = ['COMMAND_RETURN', ['ctx-add-result', 'result', 'a draft'], "SUCCESS, RETURN: [['FRAME-NOTE-RECORDED']]"]
+    assert observe('P', [note, send, done]) == ['P', 'My answer']
+    assert observe('P', [send, done]) == ['P', 'My answer']
+    assert not observe([], [send, done])
+    for batch in ([], [done], [send], [done, send], [send, send, done],
+                  [['COMMAND_RETURN', ['switch-frame', 'R'], 'switched'], send, done],
+                  [send[:2] + ["SUCCESS, RETURN: ['_']"], done], [send[:2] + ['Error'], done],
+                  [send, done[:2] + ['Error']], [send, 'completion'], [note, done]):
+        assert not observe('P', batch)
+
+
+def test_previous_answer_requires_matching_subject_and_owner(relations):
+    relations._search_top_k.return_value = []
+    task = 'Rewrite the Oak Day welcome you just wrote as a four-word headline.'
+    answer = 'Welcome to Oak Day, where we plant trees together.'
+    prior = frame('P', 'Write a welcome for Oak Day', status='Completed')
+
+    def classify(text=task, owner=prior, reply=answer, peer='', history='()'):
+        return relations.cfv2_compose_frame_relations(
+            frame('Q', text), 'Q', CLASSES, 'Local', 5, f'({owner} {peer})', '()', 'test', history, ['P', reply])
+
+    assert '(FrameID-2 P) (Class FollowUp)' in classify()
+    assert 'FollowUp' in classify('Translate your Oak Day welcome into French.')
+    assert 'FollowUp' in classify('Turn your Oak Day welcome into a four-word headline.')
+    assert 'FollowUp' in classify('Revise the Oak Day welcome you wrote.')
+    assert classify(reply='Here is the schedule for Oak Day.') == '()'
+    assert classify(owner=frame('P', 'Write a welcome for Birch Day', status='Completed')) == '()'
+    assert classify(owner=frame('P', 'Write a welcome for Oak Day')) == '()'
+    rejected = frame('P', 'Write a welcome for Oak Day', '(results ((Entry decision rejected)))', 'Completed')
+    assert classify(owner=rejected, reply='I cannot write the Oak Day welcome.') == '()'
+    assert classify(owner=frame('P', 'Write a welcome for Oak Day', '(constraints (Private))', 'Completed')) == '()'
+    assert classify(owner=frame('P', 'Write a welcome for Oak Day for project A', status='Completed')) == '()'
+    assert classify(peer=frame('R', 'Draft a note', '(results ((Entry result "Oak Day welcome")))')) == '()'
+    assert classify(history='((Relation (FrameID-1 Q) (Class RelatedButSeparate) (FrameID-2 P)))') == '()'
+    for other in (
+        'Rewrite my own Oak Day welcome as a four-word headline.',
+        'Rewrite the Oak Day welcome you just wrote as a headline based on my uploaded draft only.',
+        'Rewrite your Oak Day welcome as a headline: "Use my draft"',
+        'Rewrite your Oak Day donor welcome as a headline.',
+        'Thanks for the Oak Day welcome you wrote.',
+        'Write a new Oak Day welcome from scratch.',
+    ):
+        assert classify(other) == '()'
+
+
+def test_previous_answer_cannot_cross_routes(relations):
+    def check(route, answer, channel='telegram'):
+        old = frame('P', '[51] [1] Lea: Draft a River Fair invitation.', status='Completed')
+        edit = frame('Q', route + 'Translate your River Fair invitation into Spanish.')
+        return relations.cfv2_compose_frame_relations(
+            edit, 'Q', CLASSES, 'Local', 5, f'({old})', '()', channel, '()', ['P', answer])
+
+    first = '[51] [1] Your River Fair invitation is here.'
+    assert 'FollowUp' in check('[51] [2] Lea: ', first)
+    for route in ('[63] [2] Lea: ', '[51] [2] Sam: ', '[51] [1] Lea: ', ''):
+        assert check(route, first) == '()'
+    for outgoing in ('[62] [1] ', '[51] [3] ', ''):
+        assert check('[51] [2] Lea: ', outgoing + 'Your River Fair invitation is here.') == '()'
+
+
+def test_split_reply_requires_the_same_owner_and_a_known_private_route(backend, monkeypatch):
+    observe = backend.frame_helpers.cfv2_observe_replies
+    send = ['COMMAND_RETURN', ['send', 'Plain text'], 'SUCCESS, RETURN: [None]']
+    done = ['COMMAND_RETURN', ['complete-goals-stm', 'Done'], "SUCCESS, RETURN: ['FRAME-COMPLETED-STORED-STM']"]
+    auth = SimpleNamespace(is_auth_enabled=lambda: True, get_channel_authenticated_user_id=lambda _: '51')
+    monkeypatch.setitem(sys.modules, 'auth', auth)
+    pending, history = observe('P', [send], [], [], 'telegram')
+    assert pending and not history
+    auth.get_channel_authenticated_user_id = lambda _: None
+    assert observe('R', [done], pending, [], 'telegram') == [[], []]
+    assert observe('P', [send, done], pending, [], 'telegram') == [[], []]
+    assert observe('P', [send, done], [], [], 'telegram') == [[], []]
+    assert observe('P', [done], pending, [], 'telegram') == [[], [['P', '[51] [] Plain text']]]
+
+
+@pytest.fixture
+def conversation(relations):
+    relations._search_top_k.return_value = []
+
+    def classify(task, turns, links=(), limit=5, existing=''):
+        frames, replies = [], []
+        for i, (request, reply, summary, *extra) in enumerate(turns, 1):
+            frames.append(frame(f'F{i}', f'[51] [{i}] Lea: {request}',
+                                f'(completed-summary "{summary}") ' + ' '.join(extra), 'Completed'))
+            if reply:
+                replies.append([f'F{i}', f'[51] [{i}] {reply}'])
+        query = frame('Q', f'[51] [{len(turns)+1}] Lea: {task}')
+        history = ' '.join(f'(Relation (FrameID-1 F{a}) (Class FollowUp) (FrameID-2 F{b}))' for a, b in links)
+        return relations.cfv2_compose_frame_relations(
+            query, 'Q', CLASSES, 'Local', limit, '(' + ' '.join(frames) + ')',
+            '()', 'telegram', f'({history} {existing})', replies[::-1])
+    return classify
+
+
+def test_observed_revisions_require_a_unique_source_and_an_answer(conversation):
+    recipe = ('Write a soup recipe', 'Soup recipe with red lentils', 'Sent soup recipe')
+    revision = ('Use beans', 'Bean soup recipe', 'Revised recipe')
+    turns = [recipe, revision]
+    assert 'FrameID-2 F1' in conversation('Make it shorter', [recipe])
+    assert 'FrameID-2 F1' in conversation('Replace the red lentils with chickpeas', [recipe])
+    assert 'FrameID-2 F1' in conversation('Edit the original recipe', turns, [(2, 1)])
+    assert 'FrameID-2 F2' in conversation('Show the latest recipe', turns, [(2, 1)])
+    assert conversation('Show the latest recipe', turns) == '()'
+    assert conversation('Show the latest recipe', [recipe, ('Change it', '', 'Revised recipe')], [(2, 1)]) == '()'
+    assert conversation('Show the original recipe', [('Soup recipe', '', 'Recipe'), revision], [(2, 1)]) == '()'
+    assert conversation('Make it shorter', [recipe, ('Explain tides', '', 'Explained tides')]) == '()'
+    assert conversation('Show the final recipe', [(*recipe, '(results ((Entry result "menu")))')]) == '()'
+    rival = ('Plan dinner', '', 'Menu', '(results ((Entry result "recipe")))')
+    assert conversation('Show the final recipe', [recipe, rival]) == '()'
+
+
+@pytest.mark.parametrize('request_text', [
+    'Make it rain.', 'Make it shorter using my attached recipe.', 'What is the latest recipe for Blue Day?',
+    'At a different restaurant, what is the latest recipe?', 'I deleted the original recipe. Write a new one.',
+    'Never edit the original recipe.', 'Replace the green lentils with chickpeas.',
+    'What are the differences between the two recipes we discussed?',
+])
+def test_discussion_does_not_establish_a_source(conversation, request_text):
+    assert conversation(request_text, [('Write a recipe', 'Recipe with red lentils', 'Sent the recipe')]) == '()'
+
+
+def test_two_named_results_must_resolve_together(conversation):
+    first = ('Describe Red Peak', 'Red Peak has snow', 'Described Red Peak')
+    second = ('Describe Pine Lake', 'Pine Lake has trout', 'Described Pine Lake')
+    task = 'Compare Red Peak and Pine Lake we discussed earlier.'
+    assert conversation(task, [first, second]).count('(Class DependsOn)') == 2
+    assert conversation(task, [first]) == '()'
+    assert conversation(task, [first, second], limit=1) == '()'
+    assert conversation(task, [first, second, first]) == '()'
+    cycle = '(Relation (FrameID-1 F1) (Class DependsOn) (FrameID-2 Q))'
+    exclusion = '(Relation (FrameID-1 Q) (Class RelatedButSeparate) (FrameID-2 F2))'
+    assert conversation(task, [first, second], existing=cycle) == '()'
+    assert conversation(task, [first, second], existing=exclusion) == '()'
+
+
+def test_definite_subject_needs_a_link_to_the_active_conversation(conversation):
+    plan = ('Plan a retreat', 'Two days by the lake', 'Shared the retreat plan')
+    edit = ('Make it shorter', 'One day instead', 'Sent a short plan')
+    task = 'Create a checklist for the retreat, including travel and food.'
+    assert 'FrameID-2 F1' in conversation(task, [plan, edit], [(2, 1)])
+    assert conversation(task, [plan, edit]) == '()'
+    assert conversation(task, [plan, ('Explain erosion', '', 'Explained erosion')]) == '()'
+
+
+def test_completion_can_corroborate_a_name_but_not_a_refusal_or_stale_reply(conversation):
+    invitation = ('Send an invitation for River Fair', 'Join us at River Fair!', 'Sent the River Fair invitation')
+    task = 'Rewrite the River Fair invitation you just wrote as a short post.'
+    assert 'FrameID-2 F1' in conversation(task, [invitation])
+    assert conversation(task, [invitation, ('Describe tides', 'Tides change daily', 'Explained tides')]) == '()'
+    refusal = (invitation[0], 'There is no River Fair.', 'Could not draft the River Fair invitation')
+    assert conversation(task, [refusal]) == '()'
+
+
+@pytest.mark.parametrize('task', ['Translate these reviews into French', 'Translate the reviews into French'])
+def test_named_result_preserves_scope_and_source_qualifiers(relations, task):
     prior = frame('P', 'Collect reviews for project Ash', '(results ((Entry result reviews)))')
-    task = 'Translate these reviews into French'
     assert '(Class FollowUp)' in compose(relations, frame('Q', 'For project Ash, ' + task), prior)
     assert compose(relations, frame('Q', task), prior) == '()'
     assert compose(relations, frame('Q', 'For project Elm, ' + task), prior) == '()'

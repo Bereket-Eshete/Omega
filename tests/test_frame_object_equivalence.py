@@ -104,6 +104,12 @@ def test_abbreviation_matches_a_sender_only(parents):
     assert parents('send text messages', 'receive SMS', task='SMS delivery', embed=embed) == {'A'}
 
 
+def test_coincidental_initials_cannot_establish_ownership(parents):
+    assert parents('send signed monthly statements', task='SMS delivery') == set()
+    assert parents('send signed monthly statements', task='SMS delivery', embed=vectors({})) == set()
+    assert parents('send SMS', task='SMS delivery') == {'A'}
+
+
 @pytest.mark.parametrize('first, second', [
     ('create thumbnail images', 'generate thumbnails'),
     ('create thumbnails', 'generate thumbnail images'),
@@ -124,6 +130,7 @@ def test_spacing_alone_can_only_veto(parents):
     embed = vectors({'query: payslip': .75, 'query: The requested output is payslip.': .8})
     assert parents('create payslips', task='pay slip generation', embed=embed) == set()
     assert parents('create pay slips', 'generate payslips', task='pay slip generation', embed=embed) == set()
+    assert parents('create pay slips', task='PAYSLIP generation', embed=vectors({})) == set()
 
 
 @pytest.mark.parametrize('changed_word, expected', [(.97, {'A'}), (.78, set())])

@@ -297,6 +297,10 @@
       (change-state! &cfv2-global-constraints (cfv2-default-constraints))
       (change-state! &cfv2-last-admitted-frame-id ())
       (change-state! &cfv2-current-frame-id ())
+      ;; Unlike the focused frame, the request owner survives switches and completion.
+      (change-state! &cfv2-request-frame-id NoRequest)
+      (change-state! &cfv2-previous-reply ())
+      (change-state! &cfv2-answers ())
 
       ;; List-backed external spaces. These are intentionally not in RootFrame.
       (change-state! &cfv2-active-framespace ())
@@ -569,13 +573,18 @@
             ((Entry $id $hypothesis))))
       (cfv2-record-frame-note HypothesisAdded (Entry $id $hypothesis))))
 
-;; TODO: Review required after full integration, On Entry $variant $metrics.
+;; NoRequest permits direct tool use. An empty request ID means the batch started without a frame.
 (= (cfv2-add-result $variant $metrics)
-   (progn
-      (change-state! &cfv2-current-results
-         (append (get-state &cfv2-current-results)
-            ((Entry $variant $metrics))))
-      (cfv2-record-frame-note ResultAdded (Entry $variant $metrics))))
+   (let* (($current (cfv2-root-current-frame-id))
+          ($owner (get-state &cfv2-request-frame-id)))
+      (if (== $current ()) NO-CURRENT-FRAME-FOR-COMMAND-BATCH
+         (if (and (!= $owner NoRequest) (!= $owner $current))
+            RESULT-REJECTED-FRAME-CHANGED
+            (progn
+               (change-state! &cfv2-current-results
+                  (append (get-state &cfv2-current-results)
+                     ((Entry $variant $metrics))))
+               (cfv2-record-frame-note ResultAdded (Entry $variant $metrics)))))))
 
 (= (cfv2-set-certified-method $description $parameters $evalProtocol $hash)
    (progn
@@ -625,6 +634,7 @@
           ($subframe (cfv2-create-sub-frame $frameID $subFrameSpaceID $goalSpaceID $description $source $priority $deliverables))
           ($compFrame (Frame (frameID $frameID) (parent-frameID ()) (source $source) (priority $priority) (status Active) (frame-mode $mode) (deliverables ($deliverables)) (results ()) (created-at $now)))
           ($relation (cfv2-compose-relations $frameID $compFrame))
+          ($_ (change-state! &cfv2-previous-reply ()))
           ($_ (change-state! &cfv2-relational-space (append (get-state &cfv2-relational-space) $relation)))
           ($frame (Frame
              (frameID $frameID)
@@ -723,7 +733,8 @@
             (cfv2-classification-frames)
             (repr (cfv2-root-current-frame-id))
             (repr (commchannel))
-            (repr (get-state &cfv2-relational-space))))))
+            (repr (get-state &cfv2-relational-space))
+            (get-state &cfv2-answers)))))
 
 ;; To be used as a tool for the agent.
 (= (cfv2-get-relation $currentframeID)

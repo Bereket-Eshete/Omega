@@ -208,6 +208,25 @@ def test_explicit_parent_then_recorded_step_outrank_competing_plans(compose):
     assert compose(frame('Q', task), a, b, retrieved={'A'}) == [('Q', 'SubgoalOf', 'B')]
 
 
+def test_scoped_step_preserves_operation_object_and_ownership(compose):
+    plan = frame('P', 'Plan the release for project Elm') | {'entries': [('step', 'Publish Draft.csv')]}
+    child = frame('Q', 'For project Elm, publish Draft.csv')
+    assert compose(child, plan, retrieved=set()) == [('Q', 'SubgoalOf', 'P')]
+    assert compose(plan, child) == [('P', 'ParentOf', 'Q')]
+    assert compose(frame('Q', 'Publish Draft.csv for project Elm'), plan) == [('Q', 'SubgoalOf', 'P')]
+    for task in ('publish draft.csv', 'delete Draft.csv', 'publish Draft.csv tomorrow'):
+        assert compose(frame('Q', f'For project Elm, {task}'), plan, retrieved=set()) == []
+    for task in ('Publish Draft.csv', 'Publish Draft.csv for project Ash'):
+        assert compose(frame('Q', task), plan) == []
+
+    rival = frame('R', 'Organize files for project Elm') | {'entries': [('step', 'Publish Draft.csv for project Elm')]}
+    assert compose(child, plan, rival, retrieved={'P'}) == [('Q', 'SameProject', 'P')]
+    conflicting = rival | {'entries': [('step', 'Publish Draft.csv'), ('project', 'Ash')]}
+    assert compose(child, plan, conflicting, retrieved={'P'}) == [('Q', 'SameProject', 'P')]
+    other = plan | {'entries': [('step', 'Publish report for project Elm West')]}
+    assert compose(frame('Q', 'For project Elm, publish report West'), other, retrieved=set()) == []
+
+
 def test_distinct_children_can_share_a_parent(compose):
     plan = frame('Q', 'Build the garden for Lyra')
     gate = frame('A', 'Fix the gate in the Lyra garden')

@@ -79,6 +79,49 @@ def cfv2_history_payload(value, limit=900):
     return json.dumps(compact, ensure_ascii=False)
 
 
+def cfv2_observe_replies(owner, results, pending, answers, channel):
+    """A successful send must be followed by completion under the same request owner."""
+    if not owner or not isinstance(results, list) or channel not in ("telegram", "test"):
+        return [[], answers]
+    commands = []
+    for item in results:
+        match item:
+            case ["COMMAND_RETURN", ["ctx-add-result", _, _], str(status)] if "FRAME-NOTE-RECORDED" in status:
+                continue
+            case ["COMMAND_RETURN", ["remember", *_], str(status)] if status.startswith("SUCCESS, RETURN:"):
+                continue
+        commands.append(item)
+    match pending, commands:
+        case [fid, text], tail if fid == owner:
+            pass
+        case _, [["COMMAND_RETURN", ["send", str(text)], "SUCCESS, RETURN: [None]"], *tail] if text.strip():
+            pass
+        case _:
+            return [[], answers]
+
+    # Bare Telegram sends use the default DM. Capture the authenticated owner
+    # at send time rather than inferring a recipient from the focused frame.
+    if channel == "telegram" and not text.lstrip().startswith("["):
+        try:
+            import auth
+            recipient = auth.get_channel_authenticated_user_id("TELEGRAM") if auth.is_auth_enabled() else None
+        except (ImportError, RuntimeError):
+            recipient = None
+        if not recipient:
+            return [[], answers]
+        text = f"[{recipient}] [] {text}"
+    text = text[:1200]
+    if not tail:
+        return [[owner, text], answers]
+    match tail:
+        case [["COMMAND_RETURN", [completion, _], status]] if (completion, status) in (
+            ("complete-goals-stm", "SUCCESS, RETURN: ['FRAME-COMPLETED-STORED-STM']"),
+            ("complete-goals-ltm", "SUCCESS, RETURN: ['FRAME-COMPLETED-STORED-LTM']"),
+        ):
+            return [[], [[owner, text], *answers[:15]]]
+    return [[], answers]
+
+
 def cfv2_compact_history(events_repr, limit=2400):
     """Format the newest frame events into a plain-text summary within `limit`."""
     limit = max(0, int(limit))

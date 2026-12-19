@@ -155,15 +155,17 @@ def _parse_frame_sketches(compact_frames_repr: str | list) -> list[dict[str, Any
         if isinstance(results, list):
             results = "(" + " ".join(f"(Entry {_quote(k)} {_quote(v)})" for k, v in entries) + ")"
         directive = fields.get("deliverable") or fields.get("deliverables")
+        raw_directive = directive[0] if isinstance(directive, list) else directive
         if isinstance(directive, list):
             # Only the first deliverable is the directive. Quote it for Chroma.
-            directive = f"({_quote(directive[0])})"
+            directive = f"({_quote(raw_directive)})"
         frames.append({
             "frameID": frame_id,
             "parentID": _sym(fields.get("parentID") or fields.get("parent-frameID")),
             "status": _sym(fields.get("status")),
             "priority": _float(fields.get("priority")),
             "deliverable": _compact(directive),
+            "raw_directive": str(raw_directive or ""),
             "results": _compact(results),
             "entries": entries,
             "source": _sym(fields.get("source")),
@@ -269,9 +271,9 @@ def _upsert_changed_frames(frames: list[dict[str, Any]], provider: str) -> dict[
     ids = [f["frameID"] for f in frames if f["frameID"] != "UNKNOWN"]
     old_hashes = _existing_hashes(collection, ids)
 
-    changed_frames = []
+    changed_ids = []
     changed_docs = []
-    changed_hashes = []
+    changed_metadata = []
 
     for frame in frames:
         fid = frame["frameID"]
@@ -281,36 +283,17 @@ def _upsert_changed_frames(frames: list[dict[str, Any]], provider: str) -> dict[
         content_hash = _hash_text(f"{provider}:{FRAME_EMBED_MODEL}:{doc}")
         if old_hashes.get(fid) == content_hash:
             continue
-        changed_frames.append(frame)
+        changed_ids.append(fid)
         changed_docs.append(doc)
-        changed_hashes.append(content_hash)
+        changed_metadata.append(_frame_metadata(frame, provider, content_hash))
 
-    if not changed_frames:
+    if not changed_ids:
         return {}
 
     embeddings = _embed_texts(changed_docs, provider)
-    computed: dict[str, list[float]] = {}
-
-    upsert_ids = []
-    upsert_docs = []
-    upsert_metas = []
-    upsert_embeddings = []
-
-    for frame, doc, content_hash, emb in zip(changed_frames, changed_docs, changed_hashes, embeddings):
-        fid = frame["frameID"]
-        computed[fid] = emb
-        upsert_ids.append(fid)
-        upsert_docs.append(doc)
-        upsert_metas.append(_frame_metadata(frame, provider, content_hash))
-        upsert_embeddings.append(emb)
-
-    collection.upsert(
-        ids=upsert_ids,
-        embeddings=upsert_embeddings,
-        documents=upsert_docs,
-        metadatas=upsert_metas,
-    )
-
+    computed = dict(zip(changed_ids, embeddings, strict=True))
+    collection.upsert(ids=changed_ids, embeddings=embeddings, documents=changed_docs,
+                      metadatas=changed_metadata)
     return computed
 
 
@@ -369,6 +352,8 @@ def _candidates(hits: list[dict[str, Any]], snapshots: str | list) -> dict[str, 
             stored = _parse_frame_sketches(hit.get("document") or "")
             if len(stored) == 1 and stored[0]["frameID"] == fid:
                 frame = stored[0]
+                # Search documents compact whitespace and cannot prove a message replay.
+                frame["raw_directive"] = ""
                 # Chroma keeps these fields outside the embedded document.
                 for key in ("source", "mode"):
                     if frame[key] == "UNKNOWN":
@@ -408,6 +393,7 @@ def cfv2_compose_frame_relations(
     focus_id_repr: str = "()",
     channel_repr: str = "",
     existing_relations_repr: str = "()",
+    previous_reply: list | None = None,
 ) -> str:
     """Retrieve candidate frames and prove direct relations without a chat request.
 
@@ -438,6 +424,8 @@ def cfv2_compose_frame_relations(
             message format for extracting the sender from user directives.
         existing_relations_repr:
             current relation space, used only for graph consistency checks.
+        previous_reply:
+            Recent [owner, answer] pairs, newest first. Never indexed.
 
     Returns:
         String S-expression:
@@ -473,6 +461,13 @@ def cfv2_compose_frame_relations(
             embed_objects = getattr(lib_llm_ext, "useLocalEmbedding", None)
     candidates = _candidates(hits, current_frames_repr)
     candidates.pop(query_frame_id, None)
+    replies = previous_reply if isinstance(previous_reply, list) else []
+    if replies and isinstance(replies[0], str):  # Legacy single [owner, answer].
+        replies = [replies]
+    for reply in replies:
+        match reply:
+            case [str(fid), str(text)] if fid in candidates and candidates[fid]["raw_directive"]:
+                candidates[fid]["reply"] = text
     relations = frame_algebra.compose(
         query_frame, candidates, {hit["frameID"] for hit in hits},
         relation_classes, _sym(focus_id_repr), top_k, _sym(channel_repr),
