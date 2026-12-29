@@ -1,4 +1,5 @@
 """Use the real provider validator with synthetic routing decisions."""
+
 import json
 from pathlib import Path
 from unittest.mock import DEFAULT, Mock
@@ -36,8 +37,8 @@ def test_ids_distinguish_open_tasks_with_the_same_title(router):
     request = providers._llmprovider.chat.call_args.args[0]
     assert len(request.messages) == 2
     assert json.loads(request.messages[1].content)["open_tasks_latest_first"] == [
-        dict(id="1", title="Trip planning", status="Suspended"),
-        dict(id="2", title="Trip planning", status="Blocked"),
+        {"id": "1", "title": "Trip planning", "status": "Suspended"},
+        {"id": "2", "title": "Trip planning", "status": "Blocked"},
     ]
 
 
@@ -72,13 +73,20 @@ def test_retry_recovers_without_asking_the_user(router):
     assert not router.pending
 
 
-@pytest.mark.parametrize("calls", [
-    [], [("send", {"content": "unexpected"})], [("create", {"title": "   "})],
-    [("create", {"title": "one\ntwo"})], [("create", {"title": "a" * 161})],
-    [("reuse", {"id": "not-listed"})],
-    [("reuse", {"id": "1", "extra": "field"})], [("reuse", {})],
-    [("reuse", {"id": "1"}), ("create", {"title": "Another task"})],
-])
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [],
+        [("send", {"content": "unexpected"})],
+        [("create", {"title": "   "})],
+        [("create", {"title": "one\ntwo"})],
+        [("create", {"title": "a" * 161})],
+        [("reuse", {"id": "not-listed"})],
+        [("reuse", {"id": "1", "extra": "field"})],
+        [("reuse", {})],
+        [("reuse", {"id": "1"}), ("create", {"title": "Another task"})],
+    ],
+)
 def test_invalid_decision_never_selects_or_changes_a_task(router, calls):
     router.attach("existing", "Weekly report")
     before = router.tasks.copy()
@@ -90,7 +98,9 @@ def test_invalid_decision_never_selects_or_changes_a_task(router, calls):
 
 def test_clarification_cannot_leak_into_an_independent_request(router):
     route(router, [("clarify", {"question": "Which file?"})], "Remove that file")
-    result = route(router, [("create", {"title": "Price estimate", "resolves": "no"})], "Get a quote")
+    result = route(
+        router, [("create", {"title": "Price estimate", "resolves": "no"})], "Get a quote"
+    )
     assert result == ["create", "Price estimate", "Get a quote"]
     assert not router.pending
 
@@ -99,9 +109,12 @@ def test_multiple_clarifications_preserve_the_original_request(router):
     route(router, [("clarify", {"question": "Which file?"})], "Review it")
     route(router, [("clarify", {"question": "Which section?", "resolves": "yes"})], "notes.md")
     result = route(router, [("create", {"title": "Review", "resolves": "yes"})], "Intro")
-    assert json.loads(result[2]) == dict(
-        previous_request="Review it", clarification="Which section?", current_message="Intro",
-        earlier_clarifications=[dict(question="Which file?", answer="notes.md")])
+    assert json.loads(result[2]) == {
+        "previous_request": "Review it",
+        "clarification": "Which section?",
+        "current_message": "Intro",
+        "earlier_clarifications": [{"question": "Which file?", "answer": "notes.md"}],
+    }
     assert not router.pending
 
 

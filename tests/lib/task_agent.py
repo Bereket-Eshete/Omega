@@ -6,82 +6,78 @@ import channels
 import providers
 
 
-class Agent:
+class ScriptedAgent:
+    """Act as both the model provider and the channel for a scripted conversation."""
+
     def __init__(self):
         self.requests = []
         self.replies = []
-        self.steps = []
-        self.fail_next = False
+        self.tool_batches = []
+        self.fail_next_send = False
 
     def receive(self):
         return ""
 
     def send(self, message):
-        if self.fail_next:
-            self.fail_next = False
+        if self.fail_next_send:
+            self.fail_next_send = False
             raise ValueError("Destination unavailable")
         self.replies.append(message)
 
     def chat(self, request):
         self.requests.append(request)
         response = providers.LLMResponse()
-        step = self.steps.pop(0)
-        for index, (name, *values) in enumerate(step):
-            params = request.get_tool(name).parameters
-            arguments = {p.name: v for p, v in zip(params, values, strict=True)}
-            response.add_tool_call(providers.LLMToolCall().with_name(name)
-                                   .with_id(f"action{index}").with_arguments(arguments))
+        for index, (name, *values) in enumerate(self.tool_batches.pop(0)):
+            parameters = request.get_tool(name).parameters
+            arguments = {param.name: value for param, value in zip(parameters, values, strict=True)}
+            response.add_tool_call(
+                providers.LLMToolCall()
+                .with_name(name)
+                .with_id(f"action{index}")
+                .with_arguments(arguments)
+            )
         return response
 
 
 def setup():
     global agent
-    agent = Agent()
+    agent = ScriptedAgent()
     channels._commchannel = providers._llmprovider = agent
 
 
-def batch(*calls):
-    """Queue a worker response with arguments in registered tool order."""
-    agent.steps.append(calls)
+def queue_tools(*calls):
+    """Queue a router or worker response in registered argument order."""
+    agent.tool_batches.append(calls)
 
 
-def plan(action, value, state="", summary="", resolves=""):
-    args = [action, value]
-    if resolves:
-        args.append(resolves)
-    batch(args)
-    if state:
-        batch(("send", summary), (state, summary))
+def last_prompt():
+    return " ".join(str(message.content) for message in agent.requests[-1].messages)
 
 
-def prompt():
-    return " ".join(str(m.content) for m in agent.requests[-1].messages)
-
-
-def offered(*titles):
+def offered_titles_match(*titles):
     payload = json.loads(agent.requests[-2].messages[-1].content)
     tasks = payload["open_tasks_latest_first"] + payload.get("retired_tasks_latest_first", [])
-    return [t["title"] for t in tasks] == list(titles)
+    return [task["title"] for task in tasks] == list(titles)
 
 
-def counts():
-    return [len(agent.requests), len(agent.replies), len(agent.steps)]
+def turn_counts():
+    return [len(agent.requests), len(agent.replies), len(agent.tool_batches)]
 
 
-def replies():
+def reply_count():
     return len(agent.replies)
 
 
-def tail(messages):
+def ends_with_autonomous_message(messages):
     return bool(messages and messages[-1].content == "autonomous-only")
 
 
-def fail_delivery():
-    agent.fail_next = True
+def fail_next_delivery():
+    agent.fail_next_send = True
 
 
-def correction():
-    items = " ".join(f"Invoice {i} for {2*i}." for i in range(1, 65))
+def invoice_correction():
+    items = " ".join(f"Invoice {i} for {2 * i}." for i in range(1, 65))
     return f"Review {items} Final ceiling 4100."
 
 
