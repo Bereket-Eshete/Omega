@@ -42,10 +42,7 @@
    (py-call (helper.make_id (repr $prefix))))
 
 (= (cfv2-compact-plain $value)
-   (py-call
-      (frame_helpers.compact_plain
-         (repr $value)
-         (cfv2LastResultsLimit))))
+   (cfv2-compact-limited $value (cfv2LastResultsLimit)))
 
 (= (cfv2-compact-limited $value $limit)
    (py-call
@@ -125,11 +122,7 @@
     (Constraint NoUnjustifiedAutonomousSideEffects
       "Autonomous actions must serve an active current frame and respect budget.")))
 
-(= (cfv2-default-modules)
-   (NONE FOR NOW
-      ; (Entry send
-      ; (ModuleProfile (kind Skill) (capabilities (RespondToUser)) (rating 1.0)))
-      ))
+(= (cfv2-default-modules) (NONE FOR NOW))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Constructors
@@ -141,9 +134,6 @@
 (= (cfv2FrameIndexSpace)
     (get-state &cfv2-frame-indexspace))
 
-;; TODO: rename function to -> cfv2-root-frame
-;; - change the current-frame-id getter to this function cfv2-root-current-frame-id
-;; Update: both comments are addressed
 (= (cfv2-root-frame)
    (RootFrame
       (id (get-state &cfv2-root-id))
@@ -177,13 +167,9 @@
       (description $description)
       (status Pending)))
 
-
-;; TODO: change the current-frame-id getter to this function cfv2-root-current-frame-id.
-;;       Also change how current frame is set.
 (= (cfv2-current-frame)
    (if (== (cfv2-root-current-frame-id) ())
        NO-CURRENT-FRAME-SET
-      ; (cfv2-get-frame (cfv2-root-current-frame-id) Active)
       (Frame
         (frameID (cfv2-root-current-frame-id))
         (parent-frameID (get-state &cfv2-current-parent-frame-id))
@@ -204,8 +190,7 @@
         (created-at (get-state &cfv2-current-created-at))
         (updated-at (get-state &cfv2-current-updated-at))
         (completed-timestamp (get-state &cfv2-current-completed-timestamp))
-        (completed-summary (get-state &cfv2-current-completed-summary)))
-          ))
+        (completed-summary (get-state &cfv2-current-completed-summary)))))
 
 (= (frame-for-prompt)
    (if (== (cfv2-root-current-frame-id) ()) NO-CURRENT-FRAME-SET
@@ -216,26 +201,14 @@
                $status $frameMode $historySummary $deliverables $subFrameNamespace
                $results $createdAt $updatedAt $completedTimestamp $completedSummary))))
 
-;; TODO: change the current-frame-id getter to this function cfv2-root-current-frame-id.
-;; Update: the current frame ID is now taken from the root's current frame ID.
-(= (cfv2-make-frame-ref-from-current $frameID $space)
-    (cfv2-make-titled-ref $frameID $space ()))
-
-(= (cfv2-make-titled-ref $frameID $space $title)
-    (let $currentFrameID (if (== () $frameID) (cfv2-root-current-frame-id) $frameID)
-        (let*
-            (
-               ; ($_ (log DEBUG "context" $frame))
-               ((Frame $frameID' $parentFrameID $source $priority $goalNamespace (status $statusValue) $frameMode $hypotheses $method (history-summary $historySummary)
-                     $modules $budget $constraints $deliverables $subFrameNamespace $results $createdAt $updatedAt $completedTimestamp $completedSummary)
-                  (cfv2-get-frame $currentFrameID $space))
-               ; ($_ (log DEBUG "context" ("Creating frame reference for frameID: " $currentFrameID " in space: " $space)))
-            )
-            (FrameRef
-                (frameID $currentFrameID) $parentFrameID (space (if (== $space &cfv2-completed-framespace) Completed Active)) $source
-                $priority (status $statusValue) $frameMode
-                (summary (cfv2-compact-limited $historySummary (cfv2PayloadLimit)))
-                $createdAt $updatedAt $completedTimestamp (task-title $title)))))
+;; Build the index entry from the same snapshot that is stored in the space.
+(= (cfv2-make-frame-ref
+      (Frame $frameID $parentFrameID $source $priority $_ $status $frameMode $_ $_ (history-summary $historySummary)
+             $_ $_ $_ $_ $_ $_ $createdAt $updatedAt $completedTimestamp $_)
+      $space $title)
+   (FrameRef $frameID $parentFrameID (space $space) $source $priority $status $frameMode
+      (summary (cfv2-compact-limited $historySummary (cfv2PayloadLimit)))
+      $createdAt $updatedAt $completedTimestamp (task-title $title)))
 
 (= (cfv2-context-projection)
    (ContextProjection
@@ -248,7 +221,6 @@
 
 (= (cfv2-clear-current-frame-cache)
    (progn
-      (change-state! &cfv2-current-frame-id ())
       (change-state! &cfv2-current-frame-id ())
       (change-state! &cfv2-current-parent-frame-id ())
       (change-state! &cfv2-current-source ())
@@ -269,7 +241,6 @@
       (change-state! &cfv2-current-updated-at ())
       (change-state! &cfv2-current-completed-timestamp ())
       (change-state! &cfv2-current-completed-summary ())
-      ; (change-state! &cfv2-current-goal ())
       CURRENT-FRAME-CACHE-CLEARED))
 
 (= (cfv2-init-context-frames)
@@ -334,20 +305,6 @@
    (let $newSpaceContent (filter-atom (get-state $space) $frame
         (== (cfv2-check-frame-id $frame $frameID) False))
         (change-state! $space (append $newSpaceContent ($newFrame)))))
-
-;; TODO: change the way current frame is snapshotted.
-;; Update: The snapshot function has changed to take a frame as an argument. The current frame is now snapshotted by passing a frame.
-(= (cfv2-snapshot-current-frame $space $frame)
-       (if (== $space Completed)
-           (cfv2-add-completed-frame $frame)
-           (cfv2-add-active-frame $frame)))
-
-(= (cfv2-index-current-frame $frameID $space)
-   ; (if (== (cfv2-root-current-frame-id) ())
-   ;     NO-CURRENT-FRAME-TO-INDEX
-   (let $namespace (if (== $space Completed) &cfv2-completed-framespace &cfv2-active-framespace)
-         (cfv2-add-frame-ref (cfv2-make-frame-ref-from-current $frameID $namespace))))
-      ;  )
 
 (= (cfv2-switch-mode)
    (change-state! &cfv2-root-mode
@@ -573,14 +530,11 @@
 
 (= (cfv2-add-deliverable $description)
    (progn
-      ; (log DEBUG "context" (get-state &cfv2-current-deliverables))
       (change-state! &cfv2-current-deliverables
          (append
             (get-state &cfv2-current-deliverables)
             ((cfv2-make-deliverable $description))))
-      ; (log DEBUG "context" "Changed current deliverables state")
-      (cfv2-record-frame-note DeliverableAdded $description)
-      ))
+      (cfv2-record-frame-note DeliverableAdded $description)))
 
 (= (cfv2-add-constraint $constraint)
    (progn
@@ -630,15 +584,10 @@
          )
 
       (progn
-         (cfv2-snapshot-current-frame Active $frame)
-         ; (log DEBUG "context" (CREATING-FRAME $frameID FROM $source WITH-MODE $mode))
-         (cfv2-index-current-frame $frameID Active)
-         ; (log DEBUG "context" (CREATING-FRAME $frameID FROM $source WITH-MODE $mode))
+         (cfv2-add-active-frame $frame)
+         (cfv2-add-frame-ref (cfv2-make-frame-ref $frame Active ()))
          (change-state! &cfv2-last-admitted-frame-id $frameID)
-         (FRAME-CREATED-AND-STORED-IN-ACTIVE-FRAME-SPACE)
-
-         (NewframeID $frameID)
-         )))
+         (NewframeID $frameID))))
 
 ;; User's message should always be on the Fast loop.
 (= (cfv2-create-frame-from-user-message $msg)
@@ -682,13 +631,10 @@
                     (completed-at ())
                     (completion-summary ()))))
           (progn
-            ; (log DEBUG "context" $goalspace)
             (change-state! $goalSpace ())
             (change-state! $subFrameSpaceID ())
             (cfv2-add-goal $goal $goalSpace)
-            ; (log DEBUG "context" $goalSpace)
             (cfv2-add-sub-frame $subFrame $subFrameSpaceID)
-            ; (log DEBUG "context" $subFrameSpaceID)
             $subFrame)))
 
 (= (cfv2-complete-sub-frame $subFrameID $summary)
@@ -748,34 +694,6 @@
             "FRAME MODE NOT ALLOWED FOR ROOT MODE, SWITCH TO A FRAME HAVING THE SAME MODE AND AS THE ROOT FRAME OR CONSIDER CHANGING THE ROOT MODE"
             )))
 
-;; Build a Frame atom from the current-frame cache states.
-(= (cfv2-current-cache-to-frame)
-    (Frame
-        (frameID (cfv2-root-current-frame-id))
-        (parent-frameID (get-state &cfv2-current-parent-frame-id))
-        (source (get-state &cfv2-current-source))
-        (priority (get-state &cfv2-current-priority))
-        (goal-namespace (get-state &cfv2-current-goal-namespace))
-        (status (get-state &cfv2-current-status))
-        (frame-mode (get-state &cfv2-current-frame-mode))
-        (hypotheses (get-state &cfv2-current-hypotheses))
-        (method (get-state &cfv2-current-method))
-        (history-summary (get-state &cfv2-current-history-summary))
-        (modules (get-state &cfv2-current-modules))
-        (budget (get-state &cfv2-current-budget))
-        (constraints (get-state &cfv2-current-constraints))
-        (deliverables (get-state &cfv2-current-deliverables))
-        (sub-frame-namespace (get-state &cfv2-current-sub-frame-namespace))
-        (results (get-state &cfv2-current-results))
-        (created-at (get-state &cfv2-current-created-at))
-        (updated-at (get-state &cfv2-current-updated-at))
-        (completed-timestamp (get-state &cfv2-current-completed-timestamp))
-        (completed-summary (get-state &cfv2-current-completed-summary))))
-
-
-;; TODO: make this generic for all use-case not only for frame ref
-;; Update: The function is now generic for all use-cases, not only for frame ref.
-;;         Also it now replaces the match implementation with state operation.
 (= (cfv2-check-frame-id (Frame (frameID $currentID) $parentID $source $priority $goalNamespace $status $frameMode $hypotheses $method $historySummary
             $modules $budget $constraints $deliverables $subFrameNamespace $results $createdAt $updatedAt $completedTimestamp $completedSummary)
             $frameID)
@@ -808,10 +726,7 @@
           (progn
              (cfv2-clear-current-frame-cache)
              (NO-ACTIVE-FRAME-FOR-ROOT-MODE))
-            (progn
-               ; (log DEBUG "context" (SELECTING-NEXT-FRAME $nextID))
-               (cfv2-load-frame $nextID))
-          )))
+          (cfv2-load-frame $nextID))))
 
 (= (cfv2-check-ref-status (FrameRef $frameID $parentFrameID $space
                 $source $priority (status $currentStatus) $frameMode
@@ -853,10 +768,7 @@
        "history=" (cfv2-compact-plain (get-state &cfv2-current-history-summary)) " "
        "summary=" $summary)))
 
-(= (cfv2-completed-frame-memory $storage $summary)
-   (cfv2-frame-memory CompletedFrame $storage $summary))
-
-(= (cfv2-goal-fields $record $status $goal)
+(= (cfv2-update-goal-fields $record $status $goal)
    (map-atom $record $field
       (case $field (
          ((status $_) (status $status))
@@ -865,17 +777,19 @@
 
 ;; Creation supplies one goal, also embedded in the initial subframe.
 ;; Leave independently constructed frames without this pair alone.
-(= (cfv2-set-goal-state $status)
-   (let* (($goals (get-state &cfv2-current-goal-namespace))
-          ($subs (get-state &cfv2-current-sub-frame-namespace))
-          ($goalList (if (== $goals ()) () (filter-atom (get-state $goals) $g (!= $g ()))))
-          ($subList (if (== $subs ()) () (filter-atom (get-state $subs) $s (!= $s ())))))
-      (case ($goalList $subList) (
-         ((($goal) ($sub))
-            (let $updated (cfv2-goal-fields $goal $status ())
+(= (cfv2-set-goal-status $status)
+   (let* (($goalSpace (get-state &cfv2-current-goal-namespace))
+          ($subFrameSpace (get-state &cfv2-current-sub-frame-namespace))
+          ($goals (if (== $goalSpace ()) ()
+                      (filter-atom (get-state $goalSpace) $entry (!= $entry ()))))
+          ($subFrames (if (== $subFrameSpace ()) ()
+                          (filter-atom (get-state $subFrameSpace) $entry (!= $entry ())))))
+      (case ($goals $subFrames) (
+         ((($goal) ($subFrame))
+            (let $updatedGoal (cfv2-update-goal-fields $goal $status ())
                (progn
-                  (change-state! $goals ($updated))
-                  (change-state! $subs ((cfv2-goal-fields $sub $status $updated))))))
+                  (change-state! $goalSpace ($updatedGoal))
+                  (change-state! $subFrameSpace ((cfv2-update-goal-fields $subFrame $status $updatedGoal))))))
          ($_ ())))))
 
 (= (cfv2-mark-current-frame-completed $summary)
@@ -884,48 +798,40 @@
       (change-state! &cfv2-current-completed-timestamp (cfv2-now))
       (change-state! &cfv2-current-completed-summary $summary)
       (cfv2-update-current-history-summary FrameCompleted $summary)
-      (cfv2-touch-current-frame)
-      ; (cfv2-current-frame)
-      ))
+      (cfv2-touch-current-frame)))
 
 (= (cfv2-complete-current-frame-to-stm $summary)
    (cfv2-store-stm $summary ()))
 
 (= (cfv2-store-stm $summary $title)
    (if (== (get-state &cfv2-current-frame-id) ())
+       (NO-CURRENT-FRAME-TO-COMPLETE)
        (progn
-         ;  (log WARNING "context" ("No current frame to complete; root current frame: " (cfv2-root-current-frame-id)))
-          (NO-CURRENT-FRAME-TO-COMPLETE))
-       (let $memory (cfv2-completed-frame-memory STM $summary)
-          (progn
-             (pin $memory)
-             (cfv2-mark-current-frame-completed $summary)
-             (change-state! &cfv2-active-framespace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-active-framespace))
-             (change-state! &cfv2-frame-indexspace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-frame-indexspace))
-             (cfv2-snapshot-current-frame Completed (cfv2-current-cache-to-frame))
-             (cfv2-add-frame-ref (cfv2-make-titled-ref () &cfv2-completed-framespace $title))
-             (cfv2-clear-current-frame-cache)
-             (cfv2-select-next-frame)
-             FRAME-COMPLETED-STORED-STM))))
+          (pin (cfv2-frame-memory CompletedFrame STM $summary))
+          (cfv2-mark-current-frame-completed $summary)
+          (change-state! &cfv2-active-framespace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-active-framespace))
+          (change-state! &cfv2-frame-indexspace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-frame-indexspace))
+          (let $frame (cfv2-current-frame)
+             (progn
+                (cfv2-add-completed-frame $frame)
+                (cfv2-add-frame-ref (cfv2-make-frame-ref $frame Completed $title))))
+          (cfv2-clear-current-frame-cache)
+          (cfv2-select-next-frame)
+          FRAME-COMPLETED-STORED-STM)))
 
 (= (cfv2-complete-current-frame-to-ltm $summary)
    (if (== (get-state &cfv2-current-frame-id) ())
        NO-CURRENT-FRAME-TO-COMPLETE
-       (let $memory (cfv2-completed-frame-memory LTM $summary)
-          (progn
-             (remember $memory)
-             (cfv2-mark-current-frame-completed $summary)
-             (cfv2-snapshot-current-frame Completed (cfv2-current-cache-to-frame))
-             (cfv2-index-current-frame () Completed)
-             (change-state! &cfv2-active-framespace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-active-framespace))
-             (change-state! &cfv2-frame-indexspace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-frame-indexspace))
-             (cfv2-clear-current-frame-cache)
-             (cfv2-select-next-frame)
-             FRAME-COMPLETED-STORED-LTM))))
+       (progn
+          (remember (cfv2-frame-memory CompletedFrame LTM $summary))
+          (cfv2-mark-current-frame-completed $summary)
+          (cfv2-add-completed-frame (cfv2-current-frame))
+          (change-state! &cfv2-active-framespace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-active-framespace))
+          (change-state! &cfv2-frame-indexspace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-frame-indexspace))
+          (cfv2-clear-current-frame-cache)
+          (cfv2-select-next-frame)
+          FRAME-COMPLETED-STORED-LTM)))
 
-;; skipped cfv2-comapact-current-frame and cfv2-clear-current-frame-junk
-;; Reason: the first is not needed, not for now, the second is redundant
-;;TODO: evaluate thorologly of clear-frame-junk, is it really needed if we have a clear cache function that is called when there is no current frame or after completion and switching to the next frame?
 (= (cfv2-clear-current-frame-junk $summary)
    (if (== (get-state &cfv2-current-frame-id) ())
        NO-CURRENT-FRAME-TO-CLEAR
@@ -934,8 +840,6 @@
           (change-state! &cfv2-current-results ())
           (cfv2-update-current-history-summary FrameJunkCleared $summary)
           (cfv2-touch-current-frame)
-         ;  (cfv2-snapshot-current-frame Active (cfv2-current-cache-to-frame))
-         ;  (cfv2-index-current-frame Active)
           FRAME-JUNK-CLEARED)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

@@ -40,7 +40,7 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (= (new-frame $description)
-   (once (task-create-for-current $description)))
+   (once (task-queue-user-frame $description)))
 
 (= (new-autonomous-frame $description)
    (if (or (cfv2-has-current-frame) (!= (task-runnable-refs) ()))

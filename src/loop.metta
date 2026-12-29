@@ -68,11 +68,11 @@
       ($else False))))
 
 ; Keep returned tool errors visible to the user task's transition guard.
-(= (execute-tool $command)
-   (let $values (collapse (eval $command))
-      (case (if (get-state &preserve-tool-errors) $values ()) (
+(= (executeTool $command)
+   (let $toolResults (collapse (eval $command))
+      (case (if (get-state &preserve-tool-errors) $toolResults ()) (
           (((Error $failed $reason)) (Error $failed $reason))
-          ($_ (py-call (helper.normalize_string $values)))))))
+          ($_ (py-call (helper.normalize_string $toolResults)))))))
 
 (= (collectTools)
    (py-call (providers.getTools (getSkills))))
@@ -113,13 +113,13 @@
                              (if (> (string_length $msgrcv) 0) (change-state! &prevmsg $msgrcv) _)))
              ($msg (get-state &prevmsg))
              ($loopSignal (context-event (Input $msg $msgnew)))
-             ($handled (== $loopSignal (ContextHandled)))
-             ($_ (if (and (not $handled) (and (> $k 1) $msgnew))
+             ($contextHandled (== $loopSignal (ContextHandled)))
+             ($_ (if (and (not $contextHandled) (and (> $k 1) $msgnew))
                     (change-state! &loops (maxNewInputLoops)) _))
-             ($prompt (if $handled "" (getContext))))
+             ($prompt (if $contextHandled "" (getContext))))
 
          ; A clarification or failed admission may ask for an identical retry.
-         (if $handled (change-state! &prevmsg "")
+         (if $contextHandled (change-state! &prevmsg "")
            (if (> (get-state &loops) 0)
              (let* (($_ (change-state! &nextWakeAt (+ (get_time) (wakeupInterval))))
                     ($_ (log INFO "loop" $loopSignal))
@@ -145,7 +145,7 @@
                                       (let ($callid $s) (superpose $resp)
                                         (let $result
                                           (if (HandleError (quote $s) $error) $error
-                                            (let $rc (catch (execute-tool $s))
+                                            (let $rc (catch (executeTool $s))
                                               (if (HandleError $rc $error) $error (strings-concat ("SUCCESS, RETURN: " $rc)))))
                                           (progn
                                             ($_ (log INFO "loop" (COMMAND_RETURN: ((quote $s) $result))))
