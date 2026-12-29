@@ -44,14 +44,6 @@ def _event(frame_id, category, kind, payload, timestamp):
     )
 
 
-def test_prompt_retains_newest_results_in_order_within_budget():
-    entries = [f'(Entry "revision-{i}" "{"a" * 1000}")' for i in range(12)]
-    results = "(" + " ".join(entries) + ")"
-    assert frame_helpers.cfv2_recent_results(results, 1200) == entries[-1]
-    assert frame_helpers.cfv2_recent_results(results, 2100) == " | ".join(entries[-2:])
-    assert len(frame_helpers.cfv2_recent_results(results, 80)) <= 80
-
-
 def test_pruning_rollup_preserves_directive_decisions_outcomes_and_is_bounded():
     directive = _event(
         "F1", "Directive", "UserDirective", "Research the weather impacts", "2026-11-08 10:00:00"

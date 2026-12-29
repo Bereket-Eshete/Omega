@@ -191,11 +191,6 @@ def _clip_recent_items(items, limit):
     return " | ".join(reversed(selected))
 
 
-def cfv2_recent_results(results_repr, limit):
-    """Project only saved result entries, leaving the authoritative frame untouched."""
-    return _clip_recent_items(_balanced_exprs(results_repr, "Entry"), int(limit))
-
-
 def cfv2_pruned_event_timestamp(pruned_events_repr, position):
     """Return the first or last timestamp from the pruned events in source order."""
     events = _balanced_exprs(normalize_string(pruned_events_repr), "FrameEvent")

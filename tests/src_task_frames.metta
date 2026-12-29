@@ -204,19 +204,17 @@
 !(test (is-member ((get-state &cfv2-last-admitted-frame-id) Suspended) (task-open-frames)) True)
 !(test (py-call (task_agent.replies)) (get-state &before-count))
 !(test (cfv2-root-current-frame-id) (get-state &report))
-!(idle-turn (("send" "Report finished") ("complete-goals-stm" "Done")))
+!(idle-turn (("ctx-add-result" "invoices" (py-call (task_agent.correction)))
+             ("ctx-add-result" "total" "New total")
+             ("send" "Report finished") ("complete-goals-stm" "Approved total 4100")))
 !(test (is-member ((get-state &report) Suspended) (task-open-frames)) True)
 !(test (py-call (task_agent.replies)) (+ 1 (get-state &before-count)))
 
-; The prompt keeps the summary even when it clips older drafts.
-!(change-state! &cfv2-current-completed-summary "Approved total 4100")
-!(change-state! &cfv2-current-results
-    ((Entry "old" (py-call (task_agent.correction)))
-     (Entry "old" (py-call (task_agent.correction))) (Entry "latest" "New total")))
-!(test (contains-text (contextFrameForPrompt) "Approved total 4100") True)
-!(test (contains-text (contextFrameForPrompt) "New total") True)
-!(test (contains-text (contextFrameForPrompt) "Invoice 1") False)
-!(test (results-have "Invoice 1") True)
+; Reuse includes the summary and the entire invoice list alongside the newer result.
+!(request "Show the invoices" ("reuse" "2") (("send" "Invoice list")))
+!(test (prompt-has "Approved total 4100") True)
+!(test (prompt-has (py-call (task_agent.correction))) True)
+!(test (prompt-has "New total") True)
 
 ; Replay the two invitation drafts and a correction to the older one.
 !(cfv2-init-context-frames)
