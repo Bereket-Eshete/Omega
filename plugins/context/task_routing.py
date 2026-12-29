@@ -54,10 +54,9 @@ def _parse_routing_decision(response, frame_by_choice):
 
 
 def _request_routing_decision(payload, frame_by_choice, max_tokens, reasoning):
-    """Ask for one valid decision, retry once, then request clarification."""
-    pending = payload["pending"]
+    """Return a valid routing decision or None after one retry."""
     tools = _TOOLS
-    if pending:
+    if payload["pending"]:
         tools = [(name, description, params + ["resolves"]) for name, description, params in _TOOLS]
     request = providers.llmRequest(
         providers.llmRequestMessage("system", _POLICY),
@@ -72,7 +71,7 @@ def _request_routing_decision(payload, frame_by_choice, max_tokens, reasoning):
             return decision
 
     logger.warning("No valid task routing decision after two attempts")
-    return "clarify", "Which task is this for, or should I start a new one?", bool(pending)
+    return None
 
 
 class _Task(NamedTuple):
@@ -87,6 +86,7 @@ class TaskRouter:
         self.limit = max(1, int(limit))
         self.tasks = {}
         self.pending = None
+        self._pending_before_send = None
 
     def title(self, fid):
         """Return the title to keep in the frame index after retirement."""
@@ -117,10 +117,14 @@ class TaskRouter:
                 retired_tasks.append({"id": choice, "title": title})
             payload["retired_tasks_latest_first"] = retired_tasks
 
-        action, target, resolves_pending = _request_routing_decision(
-            payload, frame_by_choice, max_tokens, reasoning
+        decision = _request_routing_decision(payload, frame_by_choice, max_tokens, reasoning)
+        action, target, resolves_pending = decision or (
+            "clarify", "Which task is this for, or should I start a new one?", False
         )
         if action == "clarify":
+            self._pending_before_send = pending
+            if decision is None and pending:
+                return [action, "I couldn't process your last message. Please send it again.", message]
             self.pending = [*pending, message, target] if resolves_pending else [message, target]
             return [action, target, message]
 
@@ -171,12 +175,14 @@ class TaskRouter:
         self.tasks.pop(fid, None)
 
     def inform(self, text):
-        """Deliver a routing notice and discard an undelivered question."""
+        """Restore the previous clarification if the channel rejects its replacement."""
         try:
             channels.commChannelSend(text)
             return True
         except Exception:
             if self.pending and self.pending[-1] == text:
-                self.pending = self.pending[:-2] or None
+                self.pending = self._pending_before_send
             logger.exception("Unable to deliver task clarification")
             return False
+        finally:
+            self._pending_before_send = None

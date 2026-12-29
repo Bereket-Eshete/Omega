@@ -105,9 +105,36 @@ def test_clarification_cannot_leak_into_an_independent_request(router):
     assert not router.pending
 
 
+@pytest.mark.parametrize(
+    "message, title, resolves",
+    [("The engineering meeting", "Meeting", "yes"), ("Calculate book tax", "Tax", "no")],
+)
+def test_resend_after_invalid_routes_preserves_the_pending_question(router, message, title, resolves):
+    route(router, [("clarify", {"question": "Which meeting?"})], "Reschedule it to 4 PM")
+    assert router.inform("Which meeting?")
+    action, notice, _ = route(router, [("reuse", {"id": "99", "resolves": "yes"})], message)
+    assert action == "clarify" and "send it again" in notice
+    assert router.inform(notice)
+    assert router.pending == ["Reschedule it to 4 PM", "Which meeting?"]
+
+    result = route(router, [("create", {"title": title, "resolves": resolves})], message)
+    if resolves == "yes":
+        assert json.loads(result[2]) == {
+            "previous_request": "Reschedule it to 4 PM",
+            "clarification": "Which meeting?",
+            "current_message": message,
+        }
+    else:
+        assert result == ["create", title, message]
+    assert not router.pending
+
+
 def test_multiple_clarifications_preserve_the_original_request(router):
     route(router, [("clarify", {"question": "Which file?"})], "Review it")
+    assert router.inform("Which file?")
     route(router, [("clarify", {"question": "Which section?", "resolves": "yes"})], "notes.md")
+    assert router.inform("Which section?")
+    providers._llmprovider.chat.side_effect = [providers.LLMResponse().with_error("Unavailable"), DEFAULT]
     result = route(router, [("create", {"title": "Review", "resolves": "yes"})], "Intro")
     assert json.loads(result[2]) == {
         "previous_request": "Review it",
@@ -125,10 +152,18 @@ def test_failed_clarification_does_not_leave_an_unasked_question(router):
     assert not router.pending
 
 
-def test_rejected_route_preserves_pending_clarification(router):
+@pytest.mark.parametrize(
+    "decision",
+    [
+        ("reuse", {"id": "99", "resolves": "yes"}),
+        ("clarify", {"question": "Which invoice?", "resolves": "no"}),
+    ],
+)
+def test_failed_delivery_preserves_pending_clarification(router, decision):
     route(router, [("clarify", {"question": "Which project?"})], "Review")
+    assert router.inform("Which project?")
     pending = router.pending.copy()
-    fallback = route(router, [("reuse", {"id": "99", "resolves": "yes"})], "Mobile")
+    question = route(router, [decision], "Send the invoice")[1]
     channels._commchannel.send.side_effect = ValueError("Destination unavailable")
-    assert not router.inform(fallback[1])
+    assert not router.inform(question)
     assert router.pending == pending

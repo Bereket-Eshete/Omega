@@ -22,7 +22,9 @@ independent work, or require clarification.
    and stay stable through corrections. `clarify` asks the user directly,
    without changing focus or running the worker. If the provider returns
    an error or invalid decision, the router retries once. If both attempts
-   fail, Omega keeps the request pending and asks which task it belongs to.
+   fail, Omega normally saves the request and asks which task it belongs to.
+   If a question is already pending, Omega instead keeps that exchange
+   intact and asks the user to resend only their latest message.
    When the router identifies a reply as an answer to the clarification,
    it passes the original request and reply to the worker together.
 3. [The scheduler](task_frames.metta) focuses just the selected frame.
