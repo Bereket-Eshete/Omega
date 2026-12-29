@@ -307,7 +307,7 @@ The callback takes one event. The loop calls it through `(context-event $event)`
 
 | Event | Expected result |
 |---|---|
-| `(Input message isNew)` | Return the user-role string, or `(ContextHandled)` when the provider already handled this input and the loop should skip the agent request. |
+| `(Input message isNew)` | Process input and return the string sent in the request's user role. Called before rendering the prompt. Return `(ContextHandled)` if the provider already handled this input and the loop should skip the agent request. |
 | `Prompt` | Return the current working context as a string. Called for each prompt. |
 | `BeforeRequest` | Return a token to receive with the completed tool batch, or `()` if unused. |
 | `(AfterTools token commands results)` | Record the completed command batch using its original token. The loop has set `&lastresults` for this batch. The return value is ignored. |

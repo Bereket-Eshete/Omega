@@ -1,5 +1,9 @@
 # Context frames
 
+This plugin supplies frame-based working context, frame management tools, and
+frame result recording. It owns the frame state, Python helpers, and runtime
+prompt in this directory.
+
 Enabling `contextFrame` gives each task its own working frame. There is no
 separate ownership setting. A new message can continue a task, start
 independent work, or require clarification.
@@ -92,15 +96,15 @@ The [entry point](context.metta) handles plugin startup and configuration.
 [contextframeskill.metta](contextframeskill.metta) registers the frame tools
 and provides their wrappers and usage guidance.
 
-The interactive launcher asks whether to enable context frames. To start
-with frames and task ownership enabled, run
+Context frames are disabled by default. The interactive launcher asks whether
+to enable them. For an explicit startup selection, use:
 
 ```sh
 scripts/omega start -d omega:dev -p OpenAI -t telegram --context-frame enabled
 ```
 
 Use `--context-frame disabled` for ordinary conversation history and direct
-user messages. Changing the selection requires restarting Omega. Existing
+user messages. Changing the selection requires restarting Omega; existing
 containers retain their startup selection.
 
 When enabled, a missing or broken frame dependency stops startup and reports
