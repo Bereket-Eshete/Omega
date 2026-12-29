@@ -48,7 +48,7 @@
    (progn
       (change-state! &task-transition ())
       (change-state! &preserve-tool-errors (== (get-state &cfv2-current-source) UserDirective))
-      (cfv2-root-current-frame-id)))
+      (get-state &cfv2-current-frame-id)))
 
 (= (context-frame-provider (AfterTools $frameID $commands $results))
    (progn

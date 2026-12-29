@@ -166,7 +166,8 @@
           ($frame (cfv2-current-frame)))
       (progn
          (cfv2-add-and-remove $frameID $frame &cfv2-active-framespace)
-         (cfv2-add-and-remove $frameID (cfv2-make-frame-ref $frame Active ())
+         (cfv2-add-and-remove $frameID
+                              (cfv2-make-frame-ref-from-current $frameID &cfv2-active-framespace)
                               &cfv2-frame-indexspace))))
 
 ;; Apply the transition only after the originating batch has finished. Neither
