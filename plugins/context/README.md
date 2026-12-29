@@ -11,26 +11,23 @@ independent work, or require clarification.
    user tasks, each most recent first. Open tasks include a temporary ID,
    title and status. Retired tasks include only a temporary ID and title.
    A pending clarification includes the original request, earlier answers
-   and the outstanding question. Routing skips Chroma search and relationship
-   classification. The [relationship classifier](frame_relation.py) and its
-   tests remain available separately.
+   and the outstanding question. The router selects from these task lists
+   without searching Chroma or loading the full frames.
 2. The provider proposes one action. `create` supplies a short title, even for
    a standalone question. `reuse` selects an offered ID. Titles can coincide
    and stay stable through corrections. `clarify` asks the user directly,
    without changing focus or running the worker. If the provider returns
    an error or invalid decision, the router retries once. If both attempts
    fail, Omega keeps the request pending and asks which task it belongs to.
-   A reply carries the original request into execution only when the router
-   identifies it as an answer to the clarification. If the question cannot
-   be delivered, any earlier pending clarification stays in place.
+   When the router identifies a reply as an answer to the clarification,
+   it passes the original request and reply to the worker together.
 3. [The scheduler](task_frames.metta) focuses just the selected frame.
    The agent receives its ordinary prompt, skills, current frame, outstanding
-   tool feedback and new instruction. The prompt excludes related frames.
+   tool feedback and new instruction.
    The task retains the full instructions across tool calls and interruptions
    until the agent pauses, blocks or finishes the request. Idle iterations
-   skip routing. The prompt includes the latest task summary and the most
-   recent results that fit the budget, in chronological order. Older results
-   remain in the frame until cleared.
+   skip routing. The prompt includes the latest task summary and all saved
+   results from the current frame in chronological order.
 
 Use task routing with one user in a private conversation per Omega instance.
 The router shares one list of tasks and one pending clarification across all
@@ -62,9 +59,9 @@ show only autonomous frames.
 | `complete-goals-stm` or `complete-goals-ltm` | Save the summary and suspend the user frame. For an autonomous task, complete its frame. The LTM variant also saves reusable memory. |
 
 The prompt asks the agent to send the answer and request completion in the
-same batch when the work is done. The frame engine applies an explicit
-transition after the batch succeeds, even if the agent made no `send` call.
-The agent can also continue work after a reply and finish later.
+same batch when the work is done. The frame engine applies the requested
+transition if the loop recorded no error. A tool can report failure as text
+without setting that error. Sending a reply and releasing focus are independent.
 
 When a user task pauses, blocks or finishes a request, `completed-summary`
 holds the latest saved state. Clearing results preserves this summary.
