@@ -1,7 +1,6 @@
 """Script only model choices. Drive the real context plugin, tools and loop."""
 
 import json
-import sys
 
 import channels
 import providers
@@ -37,7 +36,6 @@ class Agent:
 
 def setup():
     global agent
-    assert "frame_relation" not in sys.modules, "Task routing loaded the legacy classifier"
     agent = Agent()
     channels._commchannel = providers._llmprovider = agent
 

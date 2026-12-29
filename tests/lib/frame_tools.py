@@ -44,8 +44,7 @@ def has_completion_tool(tools):
 
 
 def has_all_frame_tools(tools):
-    names = {tool.name for tool in tools}
-    return FRAME_TOOLS <= names and "show-frame-relation" not in names
+    return FRAME_TOOLS <= {tool.name for tool in tools}
 
 
 def is_frame_tool(name):

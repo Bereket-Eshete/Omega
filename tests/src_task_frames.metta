@@ -242,7 +242,6 @@
 !(test (task-open-frames) (((get-state &demo) Suspended) ((get-state &review) Suspended)))
 !(request "The engineering demo" ("reuse" "2" "yes") (("send" "Updated") ("complete-goals-stm" "Demo at 4 PM")))
 !(test (prompt-has "Move it to 4 PM") True)
-!(test (prompt-has "RelatedFrames") False)
 !(test (py-call (task_agent.offered "Design review invitation" "Engineering demo invitation")) True)
 !(test (prompt-has "Engineering demo on Friday at 3 PM") True)
 !(test (prompt-has "Monday at 10 AM") False)

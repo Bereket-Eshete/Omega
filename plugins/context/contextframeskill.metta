@@ -65,9 +65,6 @@
 (= (show-completed-framespace)
    (task-visible (cfv2CompletedFrameSpace)))
 
-(= (show-frame-relation $frameID)
-   (cfv2-get-relation $frameID))
-
 (= (switch-mode)
    (cfv2-switch-mode))
 

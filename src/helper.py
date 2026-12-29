@@ -2,7 +2,6 @@ import json
 import os
 import re
 import subprocess
-from collections import deque
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,7 +38,6 @@ LLM_COMMANDS = {
     "show-completed-framespace",
     "show-current-frame",
     "show-frame-index",
-    "show-frame-relation",
     "show-root-frame",
     "switch-frame",
     "switch-mode",
