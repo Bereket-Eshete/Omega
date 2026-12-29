@@ -672,10 +672,6 @@
          MESSAGE-RECORDED-FOR-CURRENT-FRAME
          )))
 
-;; Legacy entry point for unconditional creation. Incoming messages use task-admit.
-(= (cfv2-ingest-user-message $msg)
-       (cfv2-create-frame-from-user-message $msg))
-
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SubFrame creation
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -963,14 +959,6 @@
 (= (cfv2-has-current-frame)
    (not (== (get-state &cfv2-current-frame-id) ())))
 
-;; TODO: implement compact frame retrival
-(= (cfv2-maintain-frame)
-   (if (cfv2-has-current-frame)
-       (progn
-          (cfv2-touch-current-frame)
-          (cfv2-current-frame))
-       (cfv2-select-next-frame)))
-
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Backward compatibility with previous context.metta / loop.metta
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -988,20 +976,11 @@
 (= (contextFrameForPrompt)
    (swrite (cfv2-context-projection)))
 
-(= (ctx-ingest-user-message $msg)
-   (cfv2-ingest-user-message $msg))
-
 (= (ctx-record-command-batch $commands $results)
    (cfv2-record-command-batch $commands $results))
 
 (= (ctx-record-command-batch-for-frame $frameID $commands $results)
    (cfv2-record-command-batch-for-frame $frameID $commands $results))
-
-(= (ctx-maintain-frame)
-   (cfv2-maintain-frame))
-
-(= (ctx-has-active-goals)
-   (cfv2-has-current-frame))
 
 (= (ctx-compact-plain $value)
    (cfv2-compact-plain $value))
