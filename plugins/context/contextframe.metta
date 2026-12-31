@@ -811,19 +811,19 @@
         (not (== (cfv2-check-frame-id $frame $frameID) True))))
 
 (= (cfv2-select-next-frame)
-   (let $nextID
-      (py-call
-         (frame_helpers.cfv2_select_next_frame_id
-            (repr (cfv2-frame-refs-by-status Active))
-            (repr (get-state &cfv2-root-mode))))
+   (let* (($candidates
+             (collapse
+                (let* (($frameRefs (cfv2FrameIndexSpace))
+                       ((FrameRef (frameID $frameID) $_ (space $space) $_
+                                  (priority $priority) (status Active) (frame-mode $mode) $_ $_ $_ $_ $_)
+                          (superpose $frameRefs)))
+                   ($frameID $priority $space $mode))))
+          ($nextID (py-call (frame_helpers.cfv2_select_next_frame_id $candidates (cfv2-root-mode)))))
       (if (== $nextID NON)
           (progn
              (cfv2-clear-current-frame-cache)
              (NO-ACTIVE-FRAME-FOR-ROOT-MODE))
-            (progn
-               ; (log DEBUG "context" (SELECTING-NEXT-FRAME $nextID))
-               (cfv2-load-frame $nextID))
-          )))
+          (cfv2-load-frame $nextID))))
 
 (= (cfv2-check-ref-status (FrameRef $frameID $parentFrameID $space
                 $source $priority (status $currentStatus) $frameMode

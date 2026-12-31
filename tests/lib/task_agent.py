@@ -64,12 +64,8 @@ def turn_counts():
     return [len(agent.requests), len(agent.replies), len(agent.tool_batches)]
 
 
-def reply_count():
-    return len(agent.replies)
-
-
-def ends_with_autonomous_message(messages):
-    return bool(messages and messages[-1].content == "autonomous-only")
+def replies_match(*expected):
+    return agent.replies == list(expected)
 
 
 def fail_next_delivery():
@@ -79,7 +75,3 @@ def fail_next_delivery():
 def invoice_correction():
     items = " ".join(f"Invoice {i} for {2 * i}." for i in range(1, 65))
     return f"Review {items} Final ceiling 4100."
-
-
-def last_reply():
-    return agent.replies[-1]

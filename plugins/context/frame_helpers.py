@@ -420,32 +420,23 @@ def cfv2_refs_completed_after(index_repr, date_prefix) -> str:
     return "(" + " ".join(refs) + ")"
 
 
-def cfv2_select_next_frame_id(index_repr, root_mode="Fast") -> str:
-    """Select highest-priority active frame matching root mode from FrameRef space.
-
-    If multiple FrameRefs exist for a frame, the last one wins. This supports append-only refs.
-    """
-    mode = _unescape_repr_id(root_mode)
-    latest: Dict[str, Tuple[float, str, str, str]] = {}
-    for ref in _balanced_exprs(str(index_repr), "FrameRef"):
-        fields = _fields(ref, "frameID", "status", "frame-mode", "space", "priority")
-        fid = _unescape_repr_id(fields.get("frameID") or "")
-        status = _unescape_repr_id(fields.get("status") or "")
-        frame_mode = _unescape_repr_id(fields.get("frame-mode") or "")
-        space = _unescape_repr_id(fields.get("space") or "")
-        priority_raw = _unescape_repr_id(fields.get("priority") or "0")
-        try:
-            priority = float(priority_raw)
-        except Exception:
-            priority = 0.0
-        if fid:
-            latest[fid] = (priority, status, frame_mode, space)
+def cfv2_select_next_frame_id(candidates, root_mode="Fast") -> str:
+    """Select by priority using the last active reference for each frame."""
+    latest = {}
+    for frame_id, priority, space, mode in candidates:
+        if frame_id:
+            latest[frame_id] = (priority, space, mode)
 
     best_id = "NON"
     best_priority = float("-inf")
-    for fid, (priority, status, frame_mode, space) in latest.items():
-        if space == "Active" and status in {"Active", "Focused"} and frame_mode == mode:
-            if priority > best_priority:
-                best_priority = priority
-                best_id = fid
+    for frame_id, (priority, space, mode) in latest.items():
+        if space != "Active" or mode != root_mode:
+            continue
+        try:
+            priority = float(priority)
+        except (TypeError, ValueError):
+            priority = 0.0
+        if priority > best_priority:
+            best_priority = priority
+            best_id = frame_id
     return best_id
