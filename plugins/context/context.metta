@@ -47,14 +47,17 @@
 (= (context-frame-provider BeforeRequest)
    (progn
       (change-state! &task-transition ())
-      (change-state! &preserve-tool-errors (== (get-state &cfv2-current-source) UserDirective))
+      (change-state! &preserve-tool-errors True)
       (get-state &cfv2-current-frame-id)))
+
+(= (context-frame-provider (ResolveBatch $frameID $commands $results))
+   (task-resolve-batch $frameID $commands $results))
 
 (= (context-frame-provider (AfterTools $frameID $commands $results))
    (progn
      (change-state! &preserve-tool-errors False)
      (ctx-record-command-batch-for-frame $frameID $commands $results)
-     (once (task-after-tools $frameID $commands))
+     (once (task-apply-transition $frameID))
      ()))
 
 (= (context-frame-provider Idle)

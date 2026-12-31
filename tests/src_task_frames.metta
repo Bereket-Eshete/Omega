@@ -38,9 +38,17 @@
 !(let $path (joinPath ((projectRootDirectory) "plugins" "context"))
     (loadPlugin (quote (metta "context" $path))))
 !(py-call (task_agent.setup))
-(= (remember $content) (progn (change-state! &remembered $content) REMEMBER-SUCCESS))
+!(change-state! &memory-available True)
+(= (remember $content)
+   (if (get-state &memory-available)
+       (progn (change-state! &remembered $content) REMEMBER-SUCCESS)
+       (translatePredicate (throw (Predicate (error memory_unavailable remember))))))
 (= (prompt-has $text) (contains-text (py-call (task_agent.last_prompt)) $text))
 (= (results-have $text) (contains-text (repr (get-state &cfv2-current-results)) $text))
+(= (transition-feedback-has $text)
+   (and (contains-text (once (py-str ((messagesGet)))) $text)
+        (and (contains-text (get-state &lastresults) $text)
+             (contains-text (repr (cfv2-get-frame-events (cfv2-root-current-frame-id) Execution)) $text))))
 
 ; Script the router and worker responses. Each turn runs the real loop once.
 (= (run-turn $text $calls)
@@ -90,16 +98,22 @@
 !(test (contains-text (repr (get-state (get-state &trip-goals))) "(status Suspended)") True)
 !(test (contains-text (repr (get-state (get-state &trip-subs))) "(status Suspended)") True)
 
-; Conflicting transitions fail. A valid completion includes results later in the batch.
+; A conflict or failed write must leave the last good summary in place.
 !(user-turn "Resume the first trip" ("reuse" "1") (("complete-goals-stm" "Done") ("block-task" "Missing details")))
 !(test (cfv2-root-current-frame-id) (get-state &trip))
 !(test (contains-text (repr (get-state (get-state &trip-goals))) "(status Active)") True)
-!(test (results-have "hotel choice") True)
+!(change-state! &memory-available False)
+!(idle-turn (("complete-goals-ltm" "Done")))
+!(test (get-state &cfv2-current-status) Active)
+!(test (get-state &cfv2-current-completed-summary) "Wait until Monday")
+!(test (transition-feedback-has "Could not save to long-term memory") True)
+!(change-state! &memory-available True)
 !(idle-turn (("complete-goals-ltm" "Done") ("send" "Here is the itinerary") ("ctx-add-result" "final" "late result")))
 !(test (task-open-frames) (((get-state &train) Blocked) ((get-state &trip) Suspended)))
+!(test (is-member (completed-summary "Done") (cfv2-get-frame (get-state &trip) &cfv2-active-framespace)) True)
 !(test (contains-text (get-state &remembered) "kind=TaskCheckpoint") True)
 !(test (contains-text (get-state &remembered) "late result") True)
-!(test (contains-text (repr (cfv2-get-frame (get-state &trip) &cfv2-active-framespace)) "late result") True)
+!(test (contains-text (get-state &remembered) "Here is the itinerary") True)
 !(test (contains-text (repr (cfv2-get-frame-events (get-state &trip) Execution)) "Here is the itinerary") True)
 !(test (cfv2-root-current-frame-id) (get-state &auto))
 !(test (results-have "late result") False)
@@ -116,8 +130,10 @@
 !(test (new-autonomous-frame "Duplicate autonomous admission") CURRENT-TASK-STILL-OPEN)
 !(task-schedule)
 !(change-state! &auto (cfv2-root-current-frame-id))
-!(test (get-state &cfv2-current-source) AgentDirective)
-!(test (block-task "No input source") (Error () "Only user tasks can wait for user input."))
+!(idle-turn (("block-task" "No input source") ("complete-goals-stm" "Done")))
+!(test (cfv2-root-current-frame-id) (get-state &auto))
+!(test (contains-text (repr (get-state &error)) "Only user tasks can wait for user input.") True)
+!(test (contains-text (get-state &lastresults) "Task transition not applied") True)
 !(test (size-atom (show-active-framespace)) 1)
 !(test (case (new-frame "Unowned work") (((Error $_ $_) True) ($_ False))) True)
 
@@ -155,7 +171,7 @@
 !(test (cfv2-root-current-frame-id) (get-state &report))
 !(test (py-call (task_agent.replies_match)) True)
 !(idle-turn (("complete-goals-stm" "Premature") ("failed-action")))
-!(test (contains-text (repr (get-state &error)) "Test failure") True)
+!(test (prompt-has "Task transition not applied because a tool failed") True)
 !(test (cfv2-root-current-frame-id) (get-state &report))
 
 ; Two invalid routes keep the request pending. A failed follow-up must not erase it.
@@ -175,6 +191,8 @@
 !(idle-turn (("ctx-add-result" "invoices" (py-call (task_agent.invoice_correction)))
              ("ctx-add-result" "total" "New total")
              ("send" "Report finished") ("complete-goals-stm" "Approved total 4100")))
+!(test (prompt-has "Test failure") True)
+!(test (prompt-has "Task transition not applied because a tool failed") True)
 !(test (py-call (task_agent.replies_match "Report finished")) True)
 
 ; A shortened history entry must not make the scheduler skip the active report.
@@ -272,6 +290,7 @@
 !(test (case (switch-frame (get-state &demo)) (((Error $_ $_) True) ($_ False))) True)
 !(idle-turn (("switch-frame" (get-state &hotel)) ("ctx-add-result" "train" "Platform 3")))
 !(test (cfv2-root-current-frame-id) (get-state &travel))
+!(test (transition-feedback-has "Call switch-frame alone") True)
 !(idle-turn (("switch-frame" (get-state &hotel))))
 !(test (cfv2-root-current-frame-id) (get-state &hotel))
 !(test (get-state &lastresults) "")

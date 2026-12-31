@@ -310,11 +310,14 @@ The callback takes one event. The loop calls it through `(context-event $event)`
 | `(Input message isNew)` | Process input and return the string sent in the request's user role. Called before rendering the prompt. Return `(ContextHandled)` if the provider already handled this input and the loop should skip the agent request. |
 | `Prompt` | Return the current working context as a string. Called for each prompt. |
 | `BeforeRequest` | Return a token to receive with the completed tool batch, or `()` if unused. |
+| `(ResolveBatch token commands results)` | Called once if a tool defers its result with `(BatchResult)`. Receives all commands and only the results already available. Return the final feedback string or an `(Error command reason)` for the deferred calls. |
 | `(AfterTools token commands results)` | Record the completed command batch using its original token. The loop has set `&lastresults` for this batch. The return value is ignored. |
 | `Idle` | Perform context-specific idle maintenance. The return value is ignored. |
 
-Implement all five events. Return `()` for
-unused `BeforeRequest`, `AfterTools`, and `Idle` events.
+Implement the five standard events. Return `()` for unused `BeforeRequest`,
+`AfterTools`, and `Idle` events. Only providers that enable `&preserve-tool-errors`
+and use `(BatchResult)` need `ResolveBatch`. The loop resolves deferred results
+before publishing tool feedback and calling `AfterTools`.
 
 There is one active provider; registering another replaces the callback. The
 default provider returns `()` for `BeforeRequest`, `AfterTools`, and `Idle`.

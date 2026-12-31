@@ -66,11 +66,14 @@
          (cfv2HistorySummaryLimit))))
 
 (= (cfv2-compact-frame-history $events $pruningSummary)
+   (cfv2-compact-frame-history $events $pruningSummary (cfv2HistorySummaryLimit)))
+
+(= (cfv2-compact-frame-history $events $pruningSummary $limit)
    (py-call
       (frame_helpers.cfv2_compact_frame_history
          (repr $events)
          (repr $pruningSummary)
-         (cfv2HistorySummaryLimit))))
+         $limit)))
 
 (= (cfv2-pruned-event-timestamp $events $position)
    (swrite
@@ -430,13 +433,16 @@
          (payload $payload) (timestamp $timestamp)))
    $timestamp)
 
-(= (cfv2-add-frame-event $frameID (HistoryEventType $category $kind) $payload)
-   (let* (($event (FrameEvent
-                    (frameID $frameID)
-                    (category $category)
-                    (kind $kind)
-                    (payload (cfv2-history-payload $payload))
-                    (timestamp (cfv2-now))))
+(= (cfv2-make-frame-event $frameID (HistoryEventType $category $kind) $payload)
+   (FrameEvent
+      (frameID $frameID)
+      (category $category)
+      (kind $kind)
+      (payload (cfv2-history-payload $payload))
+      (timestamp (cfv2-now))))
+
+(= (cfv2-add-frame-event $frameID $eventType $payload)
+   (let* (($event (cfv2-make-frame-event $frameID $eventType $payload))
           ($events (append (get-state &cfv2-frame-event-space) ($event))))
       (progn
          (change-state! &cfv2-frame-event-space $events)
@@ -850,6 +856,9 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (= (cfv2-frame-memory $kind $storage $summary)
+   (cfv2-frame-memory $kind $storage $summary (get-state &cfv2-current-history-summary)))
+
+(= (cfv2-frame-memory $kind $storage $summary $history)
    (py-str
       ("HyperClawFrameMemory "
        "kind=" $kind " "
@@ -862,7 +871,7 @@
        "deliverables=" (cfv2-compact-plain (get-state &cfv2-current-deliverables)) " "
        "method=" (cfv2-compact-plain (get-state &cfv2-current-method)) " "
        "results=" (cfv2-compact-plain (get-state &cfv2-current-results)) " "
-       "history=" (cfv2-compact-plain (get-state &cfv2-current-history-summary)) " "
+       "history=" (cfv2-compact-plain $history) " "
        "summary=" $summary)))
 
 (= (cfv2-completed-frame-memory $storage $summary)
@@ -925,17 +934,20 @@
 (= (cfv2-complete-current-frame-to-ltm $summary)
    (if (== (get-state &cfv2-current-frame-id) ())
        NO-CURRENT-FRAME-TO-COMPLETE
-       (let $memory (cfv2-completed-frame-memory LTM $summary)
-          (progn
-             (remember $memory)
-             (cfv2-mark-current-frame-completed $summary)
-             (cfv2-snapshot-current-frame Completed (cfv2-current-cache-to-frame))
-             (cfv2-index-current-frame () Completed)
-             (change-state! &cfv2-active-framespace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-active-framespace))
-             (change-state! &cfv2-frame-indexspace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-frame-indexspace))
-             (cfv2-clear-current-frame-cache)
-             (cfv2-select-next-frame)
-             FRAME-COMPLETED-STORED-LTM))))
+       (progn
+          (remember (cfv2-completed-frame-memory LTM $summary))
+          (cfv2-close-ltm-frame $summary))))
+
+(= (cfv2-close-ltm-frame $summary)
+   (progn
+      (cfv2-mark-current-frame-completed $summary)
+      (cfv2-snapshot-current-frame Completed (cfv2-current-cache-to-frame))
+      (cfv2-index-current-frame () Completed)
+      (change-state! &cfv2-active-framespace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-active-framespace))
+      (change-state! &cfv2-frame-indexspace (cfv2-remove-frame (cfv2-root-current-frame-id) &cfv2-frame-indexspace))
+      (cfv2-clear-current-frame-cache)
+      (cfv2-select-next-frame)
+      FRAME-COMPLETED-STORED-LTM))
 
 ;; skipped cfv2-comapact-current-frame and cfv2-clear-current-frame-junk
 ;; Reason: the first is not needed, not for now, the second is redundant

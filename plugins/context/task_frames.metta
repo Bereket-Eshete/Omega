@@ -178,9 +178,45 @@
                 (is-member $state (Suspended Blocked)))
            (Error () "Only user tasks can wait for user input.")
            (if (== (get-state &task-transition) ())
-               (progn (change-state! &task-transition ($state $summary)) TRANSITION-REQUESTED)
+               (progn
+                  (change-state! &task-transition ($state $summary))
+                  (BatchResult))
                (progn (change-state! &task-transition Conflict)
                       (Error () "Choose one task state per turn."))))))
+
+(= (task-batch-memory $frameID $summary $commands $results)
+   (let* (($kind (if (== (get-state &cfv2-current-source) AgentDirective)
+                     CompletedFrame TaskCheckpoint))
+          ($batch (cfv2-make-frame-event $frameID (cfv2-history-event-type CommandBatch)
+                     (append $commands $results)))
+          ($history (cfv2-compact-frame-history
+                       (append (cfv2-get-frame-events $frameID ()) ($batch))
+                       (cfv2-prune-summary (cfv2-get-frame-prune-record $frameID))
+                       (cfv2LastResultsLimit))))
+      (cfv2-frame-memory $kind LTM $summary $history)))
+
+(= (task-prepare-transition $transition $frameID $commands $results)
+   (if (or (!= (get-state &error) ()) (== $transition Conflict))
+       "Task transition not applied because a tool failed. Resolve the error and retry without repeating a successful send."
+       (if (!= $frameID (cfv2-root-current-frame-id))
+           (Error () "The focused task changed. Check the current task before retrying.")
+           (case $transition (
+              ((Switch $_)
+                 (if (== (size-atom $commands) 1) Accepted
+                     (Error () "Call switch-frame alone. Focus is unchanged.")))
+              ((LTM $summary)
+                 (case (catch (remember (once (task-batch-memory $frameID $summary $commands $results)))) (
+                    (REMEMBER-SUCCESS Accepted)
+                    ($_ (Error () "Could not save to long-term memory. Retry completion without repeating a successful send.")))))
+              ($_ Accepted))))))
+
+(= (task-resolve-batch $frameID $commands $results)
+   (let $transition (get-state &task-transition)
+      (case (task-prepare-transition $transition $frameID $commands $results) (
+         (Accepted (progn
+            (change-state! &task-transition (Accepted $transition))
+            "Task transition accepted."))
+         ($failure (progn (change-state! &task-transition ()) $failure))))))
 
 ;; The cache is free after pausing a user task and before scheduling more work.
 ;; Retirement stores the frame without declaring the underlying goal satisfied.
@@ -199,40 +235,30 @@
    (if (== (get-state &cfv2-current-source) AgentDirective)
        (if (== $reason STM)
            (cfv2-complete-current-frame-to-stm $summary)
-           (cfv2-complete-current-frame-to-ltm $summary))
+           (cfv2-close-ltm-frame $summary))
        (progn
           (change-state! &cfv2-current-completed-summary $summary)
-          (if (== $reason LTM) (remember (cfv2-frame-memory TaskCheckpoint LTM $summary)) ())
           (task-set-status (if (== $reason Blocked) Blocked Suspended))
           (cfv2-clear-current-frame-cache)
           (case (py-call (.release (get-state &task-router) $frameID $reason)) (
              (($retiredFrameID) (task-retire $retiredFrameID))
              ($_ ()))))))
 
-;; Only an explicit transition can release focus.
-(= (task-after-tools $requestFrameID $commands)
+(= (task-apply-transition $requestFrameID)
    (let* (($transition (get-state &task-transition))
-          ($_ (change-state! &task-transition ()))
-          ($canTransition (and (== $requestFrameID (cfv2-root-current-frame-id))
-                               (== (get-state &error) ()))))
+          ($_ (change-state! &task-transition ())))
       (progn
-         (case (if $canTransition $transition ()) (
-            ((Switch $targetFrameID)
-               (if (== (size-atom $commands) 1)
-                   (task-load-frame $targetFrameID)
-                   (change-state! &lastresults "Call switch-frame alone. Focus is unchanged.")))
-            (($reason $summary)
-               (case (catch (once (task-release-focus $requestFrameID $reason $summary))) (
-                  ((Error $_ $_)
-                     (change-state! &lastresults
-                        "Task transition failed. Check the task and retry without repeating the reply."))
-                  ($_ (progn
-                     (messagesClear)
-                     (change-state! &lastresults "")
-                     (change-state! &task-instruction "")
-                     ;; Completion may already have selected the next frame.
-                     (if (cfv2-has-current-frame)
-                         (task-restore-feedback)
-                         (cfv2-set-root-mode Slow)))))))
+         (case $transition (
+            ((Accepted (Switch $targetFrameID)) (task-load-frame $targetFrameID))
+            ((Accepted ($reason $summary))
+               (progn
+                  (task-release-focus $requestFrameID $reason $summary)
+                  (messagesClear)
+                  (change-state! &lastresults "")
+                  (change-state! &task-instruction "")
+                  ;; Completion may already have selected the next frame.
+                  (if (cfv2-has-current-frame)
+                      (task-restore-feedback)
+                      (cfv2-set-root-mode Slow))))
             ($_ ())))
          (task-schedule))))
