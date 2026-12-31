@@ -33,12 +33,12 @@ def test_open_tasks_and_latest_25_retired_titles_share_distinct_ids(router):
     router.attach("second", "Trip planning")
     router.attach("gone", "Outdated title")
     frames = [("first", "Blocked"), ("second", "Suspended")]
-    assert route(router, [("reuse", {"id": "2"})], frames=frames) == ["reuse", "first", "Update"]
+    assert route(router, [("continue_task", {"id": "2"})], frames=frames) == ["reuse", "first", "Update"]
 
     retired = [(f"frame-{i}", f"Task {i}") for i in range(26)]
     retired.extend([("empty", ""), ("first", "Stale title")])
 
-    result = route(router, [("reuse", {"id": "27"})], frames=frames, retired=retired)
+    result = route(router, [("continue_task", {"id": "27"})], frames=frames, retired=retired)
     assert result == ["reopen", ["frame-1", "Task 1"], "Update"]
     payload = json.loads(providers._llmprovider.chat.call_args.args[0].messages[1].content)
     assert payload["open_tasks_latest_first"] == [
@@ -104,8 +104,10 @@ def test_provider_failure_stops_routing_and_preserves_the_request(router, reason
         [("create", {"title": "   "})],
         [("create", {"title": "one\ntwo"})],
         [("create", {"title": "a" * 161})],
-        [("reuse", {"id": "1", "extra": "field"})],
-        [("reuse", {"id": "1"}), ("create", {"title": "Another task"})],
+        [("continue_task", {"id": "1", "extra": "field"})],
+        [("continue_task", {"id": "1"}), ("create", {"title": "Another task"})],
+        [("ask_about_result", {"title": "Report date", "source_id": "1"})],
+        [("ask_about_result", {"title": "Report date", "source_id": "99"})],
     ],
 )
 def test_invalid_decision_never_selects_or_changes_a_task(router, calls):
@@ -120,7 +122,7 @@ def test_invalid_decision_never_selects_or_changes_a_task(router, calls):
 def test_invalid_route_preserves_a_question_until_the_user_changes_topic(router):
     route(router, [("clarify", {"question": "Which meeting?"})], "Reschedule it to 4 PM")
     assert router.inform("Which meeting?")
-    action, notice, _ = route(router, [("reuse", {"id": "99", "resolves": "yes"})], "The demo")
+    action, notice, _ = route(router, [("continue_task", {"id": "99", "resolves": "yes"})], "The demo")
     assert action == "failed" and "send it again" in notice
     assert router.inform(notice)
     assert router.pending == ["Reschedule it to 4 PM", "Which meeting?"]
@@ -196,7 +198,7 @@ def test_rejected_input_is_not_reattached_to_a_shorter_replacement(router, failu
 @pytest.mark.parametrize(
     "decision",
     [
-        ("reuse", {"id": "99", "resolves": "yes"}),
+        ("continue_task", {"id": "99", "resolves": "yes"}),
         ("clarify", {"question": "Which invoice?", "resolves": "no"}),
     ],
 )

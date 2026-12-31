@@ -440,3 +440,47 @@ def cfv2_select_next_frame_id(candidates, root_mode="Fast") -> str:
             best_priority = priority
             best_id = frame_id
     return best_id
+
+
+def cfv2_result_page(entries: list[str], scope: str, position: str, limit: int) -> str | list[str]:
+    if not isinstance(position, str) or not re.fullmatch(r"[1-9][0-9]*(?:#[0-9]+)?", position):
+        return ["error", "Use a result position starting at 1 or a returned position#offset."]
+    if not entries:
+        return ["error", "No saved results are available."]
+    start, _, cursor = position.partition("#")
+    if len(start) > len(str(len(entries))) or int(start) > len(entries):
+        return ["error", "Result position is out of range."]
+    number = int(start)
+    first = entries[number - 1]
+    if len(cursor) > len(str(len(first))) or int(cursor or 0) >= len(first):
+        return ["error", "Result offset is out of range."]
+    offset = int(cursor or 0)
+
+    def format_page(text, next_position):
+        if next_position:
+            text += f'\nMORE RESULTS: (show-results "{scope}" "{next_position}")'
+        return text, len("SUCCESS, RETURN: " + normalize_string([text])) - limit
+
+    body = ""
+    page = None
+    for index in range(number, len(entries) + 1):
+        entry = entries[index - 1]
+        if len(entry) - offset > limit:
+            break
+        body += ("\n" if body else "") + entry[offset:]
+        candidate, overflow = format_page(body, index + 1 if index < len(entries) else None)
+        if overflow > 0:
+            break
+        page = candidate
+        offset = 0
+    if page:
+        return page
+
+    length = min(limit, len(first) - offset)
+    while length > 0:
+        end = offset + length
+        page, overflow = format_page(first[offset:end], f"{number}#{end}")
+        if overflow <= 0:
+            return page
+        length = max(length - overflow, length // 2)
+    return ["error", "maxFeedback is too small to return a result and continuation."]

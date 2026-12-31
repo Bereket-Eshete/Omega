@@ -252,7 +252,7 @@ def test_structured_frame_request_completes_and_drains():
     agent._answers = {}
     agent._served = {}
     agent.on_set_answer({'request': 'frame task', 'response': [('send', {'content': 'done'})]})
-    tools = getTools([("create", "", ["title"]), ("reuse", "", ["id"]),
+    tools = getTools([("create", "", ["title"]), ("continue_task", "", ["id"]),
                       ("clarify", "", ["question"])])
     route = agent.chat(_llm_request('{"message": "frame task", "pending": null}').with_tools(tools))
     assert [(call.name, call.arguments) for call in route.calls] == [

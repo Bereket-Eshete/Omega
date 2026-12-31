@@ -27,6 +27,7 @@
 
 (= (cfv2PayloadLimit) 900)
 (= (cfv2HistorySummaryLimit) 2400)
+(= (cfv2ResultPageLimit) 2400)
 (= (cfv2PrunedHistorySummaryLimit) 1200)
 (= (cfv2LastResultsLimit) 1200)
 (= (maxFrameHistoryEvents) (empty))
@@ -220,17 +221,39 @@
         (completed-summary (get-state &cfv2-current-completed-summary)))
           ))
 
+(= (cfv2-split-results $items)
+   (if (== $items ()) (() ())
+      (let ($first $rest) (decons-atom $items)
+         (if (== (car-atom $first) SourceTask)
+             (($first) $rest)
+             (() $items)))))
+
+(= (cfv2-recent-results $remaining $budget $visible)
+   (if (== $remaining ()) $visible
+      (let* ((($entry $rest) (decons-atom $remaining))
+             ($length (string_length (string-safe (swrite $entry)))))
+         (if (<= $length $budget)
+             (cfv2-recent-results $rest (- (- $budget $length) 1) (cons-atom $entry $visible))
+             (let* (($omitted (size-atom $remaining))
+                    ($total (+ $omitted (size-atom $visible)))
+                    ($notice (if (== $visible ())
+                       (let $position (swrite $total)
+                          (LatestResultTooLarge $total (quote (show-results "current" $position))))
+                       (ShowingResults (+ $omitted 1) to $total of $total (quote (show-results "current" "1"))))))
+                (cons-atom $notice $visible))))))
+
 (= (frame-for-prompt)
    (if (== (cfv2-root-current-frame-id) ()) NO-CURRENT-FRAME-SET
       (let* (((Frame $frameID $parentFrameID $source $priority $goalNamespace $status $frameMode $hypotheses $method $historySummary
-                     $modules $budget $constraints $deliverables $subFrameNamespace $results $createdAt $updatedAt $completedTimestamp $completedSummary)
-            (cfv2-current-frame))
-         ; ($_ (log DEBUG "context" ("Current frame for prompt: " $frameID))) ;; enable for debug
-         )
-
+                     $modules $budget $constraints $deliverables $subFrameNamespace (results $items) $createdAt $updatedAt $completedTimestamp $completedSummary)
+                (cfv2-current-frame))
+             ($results (if (== $source (source UserDirective))
+                (let ($link $entries) (cfv2-split-results $items)
+                   (append $link (cfv2-recent-results (reverse $entries) (cfv2ResultPageLimit) ())))
+                $items)))
          (Frame $frameID $parentFrameID $source $priority $goalNamespace
                $status $frameMode $historySummary $deliverables $subFrameNamespace
-               $results $createdAt $updatedAt $completedTimestamp $completedSummary))))
+               (results $results) $createdAt $updatedAt $completedTimestamp $completedSummary))))
 
 ;; TODO: change the current-frame-id getter to this function cfv2-root-current-frame-id.
 ;; Update: the current frame ID is now taken from the root's current frame ID.
@@ -616,6 +639,9 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; TODO: change the default method, modules, constraints, budget, etc; they are bloating the frame.
 (= (cfv2-create-frame $source $description $priority $mode)
+   (cfv2-create-frame $source $description $priority $mode ()))
+
+(= (cfv2-create-frame $source $description $priority $mode $initialResults)
    (let* (($frameID (cfv2-make-id Frame))
           ($goalSpaceID (cfv2-make-id &GoalSpace))
           ($subFrameSpaceID (cfv2-make-id &SubFrameSpace))
@@ -643,7 +669,7 @@
              (constraints ())
              (deliverables ($deliverables))
              (sub-frame-namespace $subFrameSpaceID)
-             (results ())
+             (results $initialResults)
              (created-at $now)
              (updated-at $now)
              (completed-timestamp ())
@@ -664,7 +690,10 @@
 
 ;; User's message should always be on the Fast loop.
 (= (cfv2-create-frame-from-user-message $msg)
-   (cfv2-create-frame UserDirective $msg 1.0 Fast))
+   (cfv2-create-frame-from-user-message $msg ()))
+
+(= (cfv2-create-frame-from-user-message $msg $initialResults)
+   (cfv2-create-frame UserDirective $msg 1.0 Fast $initialResults))
 
 (= (cfv2-create-autonomous-frame $description $priority $mode)
    (cfv2-create-frame AgentDirective $description $priority $mode))
@@ -957,7 +986,9 @@
        NO-CURRENT-FRAME-TO-CLEAR
        (progn
           (change-state! &cfv2-current-hypotheses ())
-          (change-state! &cfv2-current-results ())
+          ;; A source reference belongs to the question, even after clearing its work.
+          (change-state! &cfv2-current-results
+             (filter-atom (get-state &cfv2-current-results) $item (== (car-atom $item) SourceTask)))
           (cfv2-update-current-history-summary FrameJunkCleared $summary)
           (cfv2-touch-current-frame)
          ;  (cfv2-snapshot-current-frame Active (cfv2-current-cache-to-frame))

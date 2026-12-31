@@ -10,6 +10,7 @@
      (add-skill show-frame-index "Inspect visible frame IDs and statuses" ())
      (add-skill show-active-framespace "Inspect visible open frames" ())
      (add-skill show-completed-framespace "Inspect visible completed frames" ())
+     (add-skill show-results "Read saved results. Scope is current or source (linked retired task). Use a result number from 1 or the returned continuation. Call alone." (scope position))
      (add-skill ctx-add-hypothesis "Record a hypothesis in current frame" (hypothesis_id hypothesis))
      (add-skill ctx-add-result "Record a result in current frame" (variant metrics))
      (add-skill suspend-task "Protect explicitly paused, unfinished work. Save the agreed state and next step." (summary))
@@ -29,6 +30,7 @@
        "- Extend Slow-mode processing time without going into sleep: send_probe" (newline)
        "- Inspect root/current frame: show-root-frame | show-current-frame" (newline)
        "- Inspect frame spaces: show-frame-index | show-active-framespace | show-completed-framespace" (newline)
+       "- Read saved results: show-results current|source position (start at 1, follow MORE RESULTS)" (newline)
        "- Record hypothesis: ctx-add-hypothesis id hypothesis" (newline)
        "- Record result: ctx-add-result variant metrics" (newline)
        "- Pause unfinished work or wait for input: suspend-task summary | block-task summary" (newline)
@@ -64,6 +66,27 @@
 
 (= (show-completed-framespace)
    (task-visible (cfv2CompletedFrameSpace)))
+
+(= (show-results $scope $position)
+   (let ($link $entries) (cfv2-split-results (get-state &cfv2-current-results))
+      (case $scope (
+         ("current" (cfv2-result-page $entries $scope $position))
+         ("source"
+            (case (collapse
+               (let* ((((SourceTask (frameID $id) $_ $_ (revision $revision))) $link)
+                      (True (== $revision (task-source-revision $id)))
+                      (($_ $saved) (cfv2-split-results (task-retired-field $id results))))
+                  $saved)) (
+               (($saved) (cfv2-result-page $saved $scope $position))
+               ($_ (Error () "The source task is unavailable or has changed.")))))
+         ($_ (Error () "Scope must be current or source."))))))
+
+(= (cfv2-result-page $entries $scope $position)
+   (case (py-call (frame_helpers.cfv2_result_page
+                    (map-atom $entries $entry (swrite $entry))
+                    $scope $position (min (maxFeedback) (cfv2ResultPageLimit)))) (
+      ((error $reason) (Error () $reason))
+      ($page $page))))
 
 (= (switch-mode)
    (cfv2-switch-mode))

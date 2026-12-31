@@ -66,7 +66,7 @@ class LlmMockAgent:
             return self._legacy_chat(request)
         # Legacy test requests start independent tasks. Admission must not consume
         # the registered worker answer or count as a delivery.
-        if all(request.has_tool(name) for name in ("create", "reuse", "clarify")):
+        if all(request.has_tool(name) for name in ("create", "continue_task", "clarify")):
             payload = json.loads(request.messages[-1].content)
             title = " ".join(payload["message"].split())[:160]
             args = {"title": title}

@@ -18,17 +18,30 @@
              (True (!= $title ())))
          ($frameID $title))))
 
+(= (task-source-revision $frameID)
+   (+ (size-atom (cfv2-get-frame-events $frameID ()))
+      (cfv2-prune-count (cfv2-get-frame-prune-record $frameID))))
+
 (= (task-admit $message)
    (let $router (get-state &task-router)
       (case (py-call (.route $router $message (task-open-frames)
                              (maxOutputToken) (reasoningMode) (task-retired-frames))) (
          ((clarify $question $_) (task-inform $router $message TaskClarification $question))
          ((failed $notice $_) (task-inform $router $message TaskRoutingFailed $notice))
-         ((create $title $instruction)
-            (let (NewframeID $frameID) (cfv2-create-frame-from-user-message $instruction)
-               (task-focus $frameID $title $instruction)))
+         ((create $title $instruction) (task-create $title $instruction ()))
+         ((create_from ($title $sourceID $sourceTitle) $instruction)
+            (case (collapse (task-retired-field $sourceID completed-summary)) (
+               (($summary)
+                  (task-create $title $instruction
+                     ((SourceTask (frameID $sourceID) (task-title $sourceTitle)
+                                  (completed-summary $summary) (revision (task-source-revision $sourceID))))))
+               ($_ (task-inform $router $message TaskRoutingFailed "The selected task is unavailable.")))))
          ((reopen ($frameID $title) $instruction) (task-reopen $frameID $title $instruction))
          ((reuse $frameID $instruction) (task-focus $frameID "" $instruction))))))
+
+(= (task-create $title $instruction $initialResults)
+   (let (NewframeID $frameID) (cfv2-create-frame-from-user-message $instruction $initialResults)
+      (task-focus $frameID $title $instruction)))
 
 (= (task-inform $router $message $kind $text)
    (progn
@@ -132,6 +145,12 @@
           (True (is-member (status Completed) $frame))
           (True (is-member (frame-mode Fast) $frame)))
       $frame))
+
+;; Read one field without loading the retired frame into the hot cache.
+(= (task-retired-field $frameID $field)
+   (let* (($snapshot (task-retired-snapshot $frameID))
+          (($field $value) (superpose $snapshot)))
+      $value))
 
 (= (task-reopen $frameID $title $message)
    (case (collapse (task-retired-snapshot $frameID)) (

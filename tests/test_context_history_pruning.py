@@ -255,3 +255,35 @@ def test_episodes_returns_none_without_timestamped_history(history_file, history
     history_file.write_text(history, encoding="utf-8")
 
     assert helper.around_time("2026-11-08 12:34:56", 20) is None
+
+
+def test_saved_results_pages_reconstruct_escaped_entries_within_feedback_limit():
+    large = "'\n\\\"ሀ" * 300
+    entries = ['(Entry a "first")', '(Entry b "next")', f'(Entry c "{large}")', '(Entry d "last")']
+    position = "1"
+    recovered = ""
+    while True:
+        page = frame_helpers.cfv2_result_page(entries, "source", position, 180)
+        assert len("SUCCESS, RETURN: " + helper.normalize_string([page])) <= 180
+        body, _, more = page.partition("\nMORE RESULTS: ")
+        if position == "1":
+            assert body == "\n".join(entries[:2])
+        recovered += body
+        if not more:
+            break
+        cursor = re.fullmatch(r'\(show-results "source" "([0-9]+(?:#[0-9]+)?)"\)', more)
+        assert cursor
+        position = cursor.group(1)
+        if "#" not in position:
+            recovered += "\n"
+        assert len(recovered) < len("\n".join(entries))
+    assert recovered == "\n".join(entries)
+
+
+@pytest.mark.parametrize("position", ["0", "2", "1#-1", "1#999", pytest.param("9" * 5000, id="huge")])
+def test_invalid_saved_result_position(position):
+    assert frame_helpers.cfv2_result_page(["(Entry a b)"], "current", position, 200)[0] == "error"
+
+
+def test_saved_result_page_requires_room_for_progress():
+    assert frame_helpers.cfv2_result_page(["(Entry a b)"], "current", "1", 5)[0] == "error"

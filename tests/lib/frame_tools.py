@@ -6,7 +6,7 @@ import providers
 FRAME_TOOLS = {
     'new-frame', 'new-autonomous-frame', 'switch-mode', 'switch-frame',
     'send_probe', 'show-root-frame', 'show-current-frame', 'show-frame-index',
-    'show-active-framespace', 'show-completed-framespace',
+    'show-active-framespace', 'show-completed-framespace', 'show-results',
     'suspend-task', 'block-task',
     'ctx-add-hypothesis', 'ctx-add-result', 'complete-goals-stm',
     'complete-goals-ltm', 'clear-frame-junk',

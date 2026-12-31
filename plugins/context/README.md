@@ -22,8 +22,11 @@ independent work, or require clarification.
    latest question and answer, and the outstanding question. The current
    message stays intact. Routing does not search Chroma or load full frames.
 2. The provider proposes one action. `create` supplies a short title, even for
-   a standalone question. `reuse` selects an offered ID. Titles can coincide
-   and stay stable through corrections. `clarify` asks the user directly,
+   a standalone question. `continue_task` selects a listed ID to continue an
+   open task or reopen a retired task for further work. Titles can coincide
+   and stay stable through corrections. For a question about a retired result,
+   `ask_about_result` starts a separate frame with a reference to the retired
+   task and leaves the original unchanged. `clarify` asks the user directly,
    without changing focus or running the worker. The router retries an
    invalid decision once. The provider handles its own retries.
    On a routing failure, Omega keeps the pending exchange or saves the
@@ -40,8 +43,8 @@ independent work, or require clarification.
    tool feedback and new instruction.
    The task retains the full instructions across tool calls and interruptions
    until the agent pauses, blocks or finishes the request. Idle iterations
-   skip routing. The prompt includes the latest task summary and all saved
-   results from the current frame in chronological order.
+   skip routing. The worker sees the latest task summary and the most recent
+   saved results in chronological order.
 
 Use task routing with one user in a private conversation per Omega instance.
 The router shares one list of tasks and one pending clarification across all
@@ -97,8 +100,33 @@ When the router selects a retired task for a revision or continuation,
 Omega moves the same frame back to active space with its summary, results
 and history. The usual limit applies again when it releases focus.
 
+A question about a retired result gets a separate frame. Its `SourceTask`
+reference records the original frame ID, title, `completed-summary` and
+revision. The revision counts all events for that frame, including pruned
+events. The question keeps its own goal and summary. Clearing the question's
+results preserves the reference.
+
 Frames and titles live in the current process. Restarting does not
 reconstruct them.
+
+## Reading earlier results
+
+For user tasks, Omega includes the newest complete results that fit in
+2,400 characters. The task summary and the `SourceTask` reference stay
+visible outside this allowance. The frame retains the full list.
+
+`show-results(scope, position)` reads a page without switching frames.
+Use `current` for the focused task or `source` for the linked revision of a
+retired task. If the source reopens, the question keeps its original summary
+and `source` stops returning results, even after the task retires again.
+Results start at 1, oldest first.
+
+- `show-results current 1` reads from the first saved result.
+- `show-results source 3` reads from the third result of the linked task.
+
+Call the tool alone. If more data remains, use the returned position to
+continue, including within a single large result. Clearing the frame's
+results resets the numbering.
 
 ## Configuration
 

@@ -11,9 +11,13 @@ to queue additional independent work the user requested.
 Keep goals and statuses separate. Complete only the current frame.
 Read completed-summary as the last saved task state. Check status for
 the frame's current state. Apply later corrections and preserve
-unaffected requirements. Summaries may be truncated. Use show-current-frame
-for omitted details and inspect visible frame spaces when needed.
-History alone never authorizes new work.
+unaffected requirements. Summaries may be truncated. Inspect the current
+frame or visible frame spaces when needed. History alone never authorizes new work.
+
+User tasks show recent results. Use show-results current 1 to read from
+the oldest saved result. For a linked retired task, read the SourceTask
+summary first and use show-results source 1 for missing details. Replace
+1 with a known result number or the returned continuation. Call it alone.
 
 UserDirective
 Active user work takes priority. Answer simple questions directly.
