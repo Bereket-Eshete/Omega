@@ -258,7 +258,16 @@ class AIProvider(AbstractAIProvider):
         """The provider answered, so the next timeout is a new run."""
         self._timeout_notice_sent = False
 
-    def _timeout_reply(self) -> str:
+    def _error_reply(self, error: Exception) -> LLMResponse:
+        message = f"Exception while communicating with LLM: {error}"
+        logger.exception(f"[{type(self).__name__}.chat]: {message}")
+        if _is_timeout_error(error):
+            return self._timeout_reply()
+        input_limit = (getattr(error, "code", None) == "context_length_exceeded"
+                       or getattr(error, "status_code", None) == 413)
+        return LLMResponse(provider_failure="input_limit" if input_limit else None).with_error(message)
+
+    def _timeout_reply(self) -> LLMResponse:
         """The notice for a timed-out request, once per run of timeouts.
 
         The loop keeps calling for up to maxNewInputLoops cycles, so a notice per
@@ -266,12 +275,13 @@ class AIProvider(AbstractAIProvider):
         succeeds or a new human message arrives; until then the timeout is logged
         and nothing is sent.
         """
+        response = LLMResponse(provider_failure="timeout")
         if self._timeout_notice_sent:
             logger.warning(
                 f"[{self.name}.chat]: timed out again, the user was already told")
-            return LLMResponse().with_error("Timeout out more than once")
+            return response.with_error("Timeout out more than once")
         self._timeout_notice_sent = True
-        return LLMResponse().add_tool_call(_llm_timeout_command())
+        return response.add_tool_call(_llm_timeout_command())
 
     def _ensure_client(self):
         """Initialize client on first use."""
@@ -347,15 +357,14 @@ class AIProvider(AbstractAIProvider):
         }
 
     def convert_response(self, raw):
-        response = LLMResponse()
-
         choice = raw.choices[0]
         message = choice.message
+        output_limit = getattr(choice, "finish_reason", None) == "length"
+        response = LLMResponse(provider_failure="output_limit" if output_limit else None)
 
         if not message.tool_calls:
             logger.warning("LLM returned an empty response")
-            finish_reason = getattr(choice, "finish_reason", None)
-            if finish_reason == "length":
+            if output_limit:
                 response.add_tool_call(_llm_empty_response_tool_call())
             return response
 
@@ -389,12 +398,8 @@ class AIProvider(AbstractAIProvider):
             _log_raw("LLM_RAW_RESPONSE", self._name, self._model_name, raw_response)
             _log_chat_completion(self._name, self._model_name, raw_response)
             return self.convert_response(raw_response)
-        except Exception as e:
-            error = f"Exception while communicating with LLM: {e}"
-            logger.exception(f"[AIProvider.chat]: {error}")
-            if _is_timeout_error(e):
-                return self._timeout_reply()
-            return LLMResponse().with_error(error)
+        except Exception as error:
+            return self._error_reply(error)
 
     def stop(self) -> None:
         self._client.close()

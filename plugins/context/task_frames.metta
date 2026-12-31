@@ -22,19 +22,20 @@
    (let $router (get-state &task-router)
       (case (py-call (.route $router $message (task-open-frames)
                              (maxOutputToken) (reasoningMode) (task-retired-frames))) (
-         ((clarify $question $_) (task-inform $router $message $question))
+         ((clarify $question $_) (task-inform $router $message TaskClarification $question))
+         ((failed $notice $_) (task-inform $router $message TaskRoutingFailed $notice))
          ((create $title $instruction)
             (let (NewframeID $frameID) (cfv2-create-frame-from-user-message $instruction)
                (task-focus $frameID $title $instruction)))
          ((reopen ($frameID $title) $instruction) (task-reopen $frameID $title $instruction))
          ((reuse $frameID $instruction) (task-focus $frameID "" $instruction))))))
 
-(= (task-inform $router $message $text)
+(= (task-inform $router $message $kind $text)
    (progn
       (change-state! &error ())
       (if (py-call (.inform $router $text))
-          (addToHistory $message ((TaskClarification $text)) True)
-          (addToHistory $message (DeliveryFailed TaskClarification) True))
+          (addToHistory $message (($kind $text)) True)
+          (addToHistory $message (DeliveryFailed $kind) True))
       (ContextHandled)))
 
 ;; A worker can queue another user request without changing focus.
@@ -145,7 +146,7 @@
          (change-state! &cfv2-completed-framespace (cfv2-remove-frame $frameID &cfv2-completed-framespace))
          (py-call (.attach (get-state &task-router) $frameID $title))
          (task-append-instruction $message)))
-      ($_ (task-inform (get-state &task-router) $message "The selected task is unavailable.")))))
+      ($_ (task-inform (get-state &task-router) $message TaskRoutingFailed "The selected task is unavailable.")))))
 
 ;; User work always runs first. Suspended and blocked frames are indexed but
 ;; never selected. Leave a manual mode selection alone until there is work.

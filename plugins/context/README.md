@@ -11,22 +11,30 @@ independent work, or require clarification.
 ## How a message gets a frame
 
 1. [The router](task_routing.py) normally calls the configured provider once
-   before the normal agent loop. It supplies the message and two lists of
-   user tasks, each most recent first. Open tasks include a temporary ID,
+   before the normal agent loop. Each routing attempt requests at most
+   1,024 output tokens and low reasoning effort. Lower configured limits
+   still apply. The worker keeps its configured settings.
+   The router supplies the message and two lists of user tasks, each
+   most recent first. Open tasks include a temporary ID,
    title and status. Retired tasks include only a temporary ID and title.
-   A pending clarification includes the original request, earlier answers
-   and the outstanding question. The router selects from these task lists
-   without searching Chroma or loading the full frames.
+   The router sees up to 4,096 JSON characters of the pending exchange.
+   For longer exchanges it sees excerpts of the original request, the
+   latest question and answer, and the outstanding question. The current
+   message stays intact. Routing does not search Chroma or load full frames.
 2. The provider proposes one action. `create` supplies a short title, even for
    a standalone question. `reuse` selects an offered ID. Titles can coincide
    and stay stable through corrections. `clarify` asks the user directly,
-   without changing focus or running the worker. If the provider returns
-   an error or invalid decision, the router retries once. If both attempts
-   fail, Omega normally saves the request and asks which task it belongs to.
-   If a question is already pending, Omega instead keeps that exchange
-   intact and asks the user to resend only their latest message.
-   When the router identifies a reply as an answer to the clarification,
-   it passes the original request and reply to the worker together.
+   without changing focus or running the worker. The router retries an
+   invalid decision once. The provider handles its own retries.
+   On a routing failure, Omega keeps the pending exchange or saves the
+   request for a retry. If the provider explicitly rejects the input size,
+   Omega asks for a shorter request or a file. It keeps any earlier exchange
+   and leaves the rejected input out of the replacement request.
+   If the channel rejects a question, Omega keeps the user's input without
+   recording that question as delivered. If a new topic would replace a
+   pending exchange, the previous exchange takes priority on delivery failure.
+   When the user resolves a clarification, the worker receives the full
+   request and answers. Independent tasks receive only their own message.
 3. [The scheduler](task_frames.metta) focuses just the selected frame.
    The agent receives its ordinary prompt, skills, current frame, outstanding
    tool feedback and new instruction.
@@ -83,11 +91,12 @@ the least recently used eligible frame to completed space. Only frames
 suspended by a completion call qualify. Running, explicitly paused and blocked tasks can
 exceed the limit. Autonomous tasks do not count toward the limit.
 
-Retirement saves the title in the frame index. When the router selects a
-retired task for a revision or continuation, Omega moves the same frame
-back to active space with its summary, results and history. The usual
-limit applies again when it releases focus. The router is instructed to
-leave retired work closed for historical questions and new deliverables.
+Retirement saves the title in the frame index. The router sees only the
+latest 25 eligible retired titles. Older titles remain in the index.
+When the router selects a retired task for a revision or continuation,
+Omega moves the same frame back to active space with its summary, results
+and history. The usual limit applies again when it releases focus.
+
 Frames and titles live in the current process. Restarting does not
 reconstruct them.
 

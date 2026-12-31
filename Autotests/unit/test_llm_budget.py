@@ -202,6 +202,7 @@ def test_asione_empty_reply_out_of_budget_is_explained():
 ], ids=["anthropic", "openrouter", "asione", "openai"])
 def test_fallback_call_id_is_accepted_by_providers(make, raw):
     response = make(FakeCreate(raw)).chat(make_request())
+    assert response.provider_failure == "output_limit"
     assert calls_of(response) == FALLBACK
     assert ACCEPTED_CALL_ID.fullmatch(response.calls[0].id)
 
@@ -249,6 +250,21 @@ def test_openai_usage_is_logged_at_info(caplog):
     make_openai(create).chat(make_request())
     usage = [r for r in caplog.records if "[LLM_USAGE]" in r.getMessage()]
     assert usage and all(r.levelno == logging.INFO for r in usage)
+
+
+@pytest.mark.parametrize("make", [make_openrouter, make_openai])
+@pytest.mark.parametrize("status, code, expected", [
+    (400, "context_length_exceeded", "input_limit"),
+    (413, None, "input_limit"),
+    (400, None, "unavailable"),
+])
+def test_input_limit_requires_a_structured_signal(monkeypatch, make, status, code, expected):
+    error = RuntimeError("context_length_exceeded")
+    error.status_code, error.code = status, code
+    monkeypatch.setattr(P, "_llmprovider", make(FakeCreate(error)))
+    response = P.llmProviderChat(make_request())
+    assert response.provider_failure == expected
+    assert response.is_error() and not response.calls
 
 
 def test_api_error_is_reported_in_the_response():

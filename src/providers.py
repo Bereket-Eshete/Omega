@@ -1,6 +1,6 @@
 import config
 import logging
-from typing import List
+from typing import List, Literal
 import json
 
 logger = logging.getLogger(__name__)
@@ -182,9 +182,11 @@ class LLMRequest:
 
 class LLMResponse:
 
-    def __init__(self):
+    def __init__(self, *,
+                 provider_failure: Literal["timeout", "input_limit", "output_limit", "unavailable"] | None = None):
         self.calls: List[LLMToolCall] = []
         self.error = None
+        self.provider_failure = provider_failure
 
     def add_tool_call(self, call: LLMToolCall):
         self.calls.append(call)
@@ -247,10 +249,12 @@ def llmProviderChat(request):
     global _llmprovider
     try:
         response = _llmprovider.chat(request)
+        if response.is_error() and response.provider_failure is None:
+            response.provider_failure = "unavailable"
         return _validate_response(request, response)
     except Exception:
         logger.exception("Exception while getting LLM response")
-        return LLMResponse()
+        return LLMResponse(provider_failure="unavailable")
 
 def _validate_response(request: LLMRequest, response: LLMResponse) -> LLMResponse:
     if not response.calls and not response.is_error():

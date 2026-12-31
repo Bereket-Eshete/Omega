@@ -134,8 +134,9 @@ def test_chat_tells_the_user_when_the_client_times_out(llm, providers):
 
 
 def test_chat_tells_the_user_when_the_gateway_times_out(llm, providers):
-    assert _is_timeout_notice(_provider(llm,
-                                        _gateway_error(504)).chat(providers.LLMRequest()))
+    response = _provider(llm, _gateway_error(504)).chat(providers.LLMRequest())
+    assert response.provider_failure == "timeout"
+    assert _is_timeout_notice(response)
 
 
 def test_chat_still_returns_nothing_for_other_failures(llm, providers):

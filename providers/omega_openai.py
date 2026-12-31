@@ -110,7 +110,9 @@ class OpenAIProviderImpl(llm.AIProvider):
     def convert_response(self, raw):
         llm._log_responses_completion(self._name, self._model_name, raw)
 
-        response =  LLMResponse()
+        incomplete_details = getattr(raw, "incomplete_details", None)
+        output_limit = getattr(incomplete_details, "reason", None) == "max_output_tokens"
+        response = LLMResponse(provider_failure="output_limit" if output_limit else None)
         output = raw.output
         if not output:
             return response
@@ -132,9 +134,7 @@ class OpenAIProviderImpl(llm.AIProvider):
 
         if not response.calls:
             logger.warning("LLM returned an empty response")
-            incomplete_details = getattr(raw, "incomplete_details", None)
-            incomplete_reason = getattr(incomplete_details, "reason", None)
-            if incomplete_reason == "max_output_tokens":
+            if output_limit:
                 response.add_tool_call(llm._llm_empty_response_tool_call())
 
         return response
@@ -153,10 +153,6 @@ class OpenAIProviderImpl(llm.AIProvider):
             raw_response = llm._retrying(lambda: self._client.responses.create(**raw_request), self._name)
             llm._log_raw("LLM_RAW_RESPONSE", self._name, self._model_name, raw_response)
             return self.convert_response(raw_response)
-        except Exception as e:
-            error = f"Exception while communicating with LLM: {e}"
-            logger.exception(f"[OpenAIProviderImpl.chat]: {error}")
-            if llm._is_timeout_error(e):
-                return self._timeout_reply()
-            return LLMResponse().with_error(error)
+        except Exception as error:
+            return self._error_reply(error)
 
